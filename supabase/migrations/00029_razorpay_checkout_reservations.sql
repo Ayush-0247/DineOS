@@ -1,9 +1,12 @@
 -- Prevent duplicate Razorpay checkout attempts from over-collecting payments.
 --
 -- Run after 00006_razorpay_refund_confirmation.sql and before deploying the
--- matching application code. The numeric prefix is provisional while issue
--- #85 coordinates migration versions across pending pull requests; rename
--- this file before merge if the maintainer assigns a different version.
+-- matching application code. Version coordinated with issue #85: audited
+-- 2026-12-27, main ends at 00028_atomic_game_moves.sql and no other open
+-- pull request claims 00029 (the pending migration pull requests add
+-- versions 00015 to 00026 and are reconciled under #85), so 00029 is the
+-- next sequential version. Confirm against the shared database deployment
+-- history in #85 before applying this to a shared environment.
 --
 -- Lifecycle:
 --   * rpc_reserve_razorpay_checkout() atomically reserves the outstanding

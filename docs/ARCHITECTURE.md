@@ -267,7 +267,9 @@ npm run build       # production build
 ```
 
 PGlite has a single connection, so blocking between transactions is tested
-separately. That suite is skipped unless `TEST_DATABASE_URL` points at a
+separately. CI runs that suite against a disposable PostgreSQL 16 service
+with `TEST_DATABASE_URL` set and fails unless all eight tests pass with no
+skips. Locally it is skipped unless `TEST_DATABASE_URL` points at a
 disposable PostgreSQL server. It creates and drops its own database, but leaves
 the `anon`, `authenticated` and `service_role` roles on the server. For example:
 
