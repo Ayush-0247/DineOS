@@ -425,7 +425,7 @@ describe('Razorpay webhook & SQL reconciliation RPC regression suite', () => {
       'SELECT status::text, failure_reason FROM public.payments WHERE id = $1',
       [PAYMENT_ID]
     );
-    expect(failedPayment.rows[0]).toEqual({ status: 'FAILED', failure_reason: 'Card declined' });
+    expect(failedPayment.rows[0]).toEqual({ status: 'PENDING', failure_reason: 'Card declined' });
 
     const capturedBody = buildWebhookPayload('payment.captured', {
       paymentId: 'pay_retry_success',
@@ -537,15 +537,18 @@ describe('Razorpay webhook & SQL reconciliation RPC regression suite', () => {
       orderId: 'order_mismatch',
       paymentId: 'pay_mismatch',
     });
-    await expect(
-      processRazorpayWebhook(mismatchBody, signBody(mismatchBody), 'evt_mismatch')
-    ).rejects.toThrow(/does not belong to this order/);
+    const mismatchOutcome = await processRazorpayWebhook(
+      mismatchBody,
+      signBody(mismatchBody),
+      'evt_mismatch'
+    );
+    expect(mismatchOutcome.failedAlert?.reason).toMatch(/Exceptional captured/);
 
     const mismatchedPayment = await pg.query<{ status: string }>(
       'SELECT status::text FROM public.payments WHERE id = $1',
       [mismatchedPaymentId]
     );
-    expect(mismatchedPayment.rows[0]?.status).toBe('PENDING');
+    expect(mismatchedPayment.rows[0]?.status).toBe('FAILED');
   });
 
   it('records intentionally ignored events without modifying payment state', async () => {

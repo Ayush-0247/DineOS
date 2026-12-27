@@ -443,6 +443,8 @@ export interface DbPaymentRow {
   confirmed_by: string | null;
   confirmed_at: string | null;
   failure_reason: string | null;
+  reservation_expires_at?: string | null;
+  exceptional_capture_at?: string | null;
   refunded_amount_paise: number;
   created_at: string;
   updated_at: string;
@@ -897,6 +899,8 @@ export interface PaymentModel {
   confirmedBy: string | null;
   confirmedAt: string | null;
   failureReason: string | null;
+  reservationExpiresAt?: string | null;
+  exceptionalCaptureAt?: string | null;
   refundedAmountPaise: number;
   createdAt: string;
   updatedAt: string;

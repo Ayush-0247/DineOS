@@ -14,6 +14,7 @@ import {
   record,
   refundWebhook,
   reserve,
+  rpc,
   seed,
   setupSchema,
 } from './setup';
@@ -107,6 +108,40 @@ describe.skipIf(!url)('refund concurrency', () => {
       )
     ).rejects.toThrow(/RESTRO_ERR:(400|409):/);
     expect(await refundCount(p.id)).toBe(1);
+  });
+
+  it('serializes simultaneous checkout reservations for one balance', async () => {
+    const orderId = (
+      await one(
+        monitor,
+        `INSERT INTO orders (restaurant_id, order_number, subtotal_paise, total_amount_paise, payment_status)
+         VALUES ($1, 987654, 1000, 1000, 'PENDING') RETURNING id`,
+        [fx.restaurantId]
+      )
+    ).id;
+    const checkout = (db: Db) =>
+      rpc(db, 'rpc_reserve_razorpay_checkout', [fx.restaurantId, orderId, null]);
+
+    const [first, second] = await race(
+      async (db) => {
+        const reservation = await checkout(db);
+        await rpc(db, 'rpc_attach_razorpay_checkout_order', [
+          reservation.payment.id,
+          'order_concurrent_checkout',
+        ]);
+        return reservation;
+      },
+      checkout
+    );
+
+    expect(second).toMatchObject({ reused: true, payment: { id: first.payment.id } });
+    expect(
+      await one(
+        monitor,
+        "SELECT COUNT(*)::int AS n FROM payments WHERE order_id = $1 AND status = 'PENDING'",
+        [orderId]
+      )
+    ).toEqual({ n: 1 });
   });
 
   it('returns the same refund for the same request key', async () => {

@@ -28,6 +28,7 @@ DineOS is a unified, multi-tenant Restaurant Management SaaS platform built with
    5. `supabase/migrations/00006_razorpay_refund_confirmation.sql` — adds the `payment_refunds` table and refund RPCs, so Razorpay refunds count only once Razorpay confirms them. Run it before deploying the matching application code.
    6. `supabase/migrations/00008_reservations_waitlist.sql` — adds the reservation and waitlist workflow.
    7. `supabase/migrations/00014_atomic_pin_login_failure.sql` — adds `rpc_record_pin_login_failure()`, which counts failed staff PIN attempts and applies the lockout atomically under a row lock, and replaces `rpc_complete_pin_login()` so a successful PIN login re-checks the lockout under the same row lock (returning a JSONB outcome instead of VOID) before resetting the counter or creating a session. Run it before deploying the matching application change; existing databases only need to run this file.
+   8. `supabase/migrations/00029_razorpay_checkout_reservations.sql` — reserves Razorpay checkout balances atomically, reuses live attempts, expires abandoned checkouts, and records superseded captures for reconciliation or refund. Run it before deploying the matching application code; coordinate the numeric prefix with issue #85 before merge.
 
    For Razorpay, point a webhook at `/api/payments/razorpay/webhook` and subscribe to `payment.captured`, `payment.failed`, `order.paid`, `refund.created`, `refund.processed` and `refund.failed`.
 

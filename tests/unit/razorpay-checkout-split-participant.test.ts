@@ -80,11 +80,53 @@ const hoisted = vi.hoisted(() => {
     }
   }
 
+  const rpcCalls: Array<{ fn: string; params: Row }> = [];
   const db = {
     from: (table: string) => new FakeQuery(table),
+    rpc: async (fn: string, params: Row) => {
+      rpcCalls.push({ fn, params });
+      if (fn === 'rpc_reserve_razorpay_checkout') {
+        const participant = tables.split_participants?.[0];
+        const amount = participant
+          ? Number(participant.amount_due_paise) - Number(participant.amount_paid_paise)
+          : 10000;
+        return {
+          data: {
+            reused: false,
+            payment: {
+              id: '77777777-7777-4777-8777-777777777777',
+              restaurant_id: RESTAURANT_ID,
+              order_id: ORDER_ID,
+              split_participant_id: PARTICIPANT_ID,
+              amount_paise: amount,
+              method: 'UPI',
+              status: 'PENDING',
+              razorpay_order_id: null,
+            },
+          },
+          error: null,
+        };
+      }
+      if (fn === 'rpc_attach_razorpay_checkout_order') {
+        return {
+          data: {
+            id: params.p_payment_id,
+            restaurant_id: RESTAURANT_ID,
+            order_id: ORDER_ID,
+            split_participant_id: PARTICIPANT_ID,
+            amount_paise: 4000,
+            method: 'UPI',
+            status: 'PENDING',
+            razorpay_order_id: params.p_razorpay_order_id,
+          },
+          error: null,
+        };
+      }
+      return { data: null, error: { message: `Unexpected RPC ${fn}` } };
+    },
   };
 
-  return { tables, inserts, razorpayCreate, db };
+  return { tables, inserts, razorpayCreate, rpcCalls, db };
 });
 
 vi.mock('razorpay', () => ({
@@ -215,6 +257,7 @@ function expectNothingCreated() {
 describe('createRazorpayCheckoutOrder split participant validation', () => {
   beforeEach(() => {
     hoisted.inserts.length = 0;
+    hoisted.rpcCalls.length = 0;
     hoisted.razorpayCreate.mockClear();
     process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID = 'rzp_test_key';
     process.env.RAZORPAY_KEY_SECRET = 'test_secret';
@@ -286,14 +329,15 @@ describe('createRazorpayCheckoutOrder split participant validation', () => {
         }),
       })
     );
-    const paymentInserts = hoisted.inserts.filter((i) => i.table === 'payments');
-    expect(paymentInserts).toHaveLength(1);
-    expect(paymentInserts[0].row).toMatchObject({
-      restaurant_id: RESTAURANT_ID,
-      order_id: ORDER_ID,
-      split_participant_id: PARTICIPANT_ID,
-      amount_paise: 4000,
-      status: 'PENDING',
+    expect(hoisted.inserts.filter((i) => i.table === 'payments')).toEqual([]);
+    expect(hoisted.rpcCalls.map((call) => call.fn)).toEqual([
+      'rpc_reserve_razorpay_checkout',
+      'rpc_attach_razorpay_checkout_order',
+    ]);
+    expect(hoisted.rpcCalls[0].params).toMatchObject({
+      p_restaurant_id: RESTAURANT_ID,
+      p_order_id: ORDER_ID,
+      p_split_participant_id: PARTICIPANT_ID,
     });
   });
 });
