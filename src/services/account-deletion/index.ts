@@ -1,0 +1,334 @@
+import 'server-only';
+import { requireSupabaseDb } from '@/lib/db';
+import type { AuthenticatedUser } from '@/lib/auth/session';
+import {
+  buildRedactedEmail,
+  computeGracePeriodEnd,
+  CUSTOMER_DATA_RETENTION_POLICY,
+  isConfirmationValid,
+  isRecentAuthentication,
+  MAX_DELETION_ATTEMPTS,
+  resolveGracePeriodDays,
+  sanitizeDeletionError,
+  type DeletionRequestStatus,
+  type RetentionPolicyCategory,
+} from './logic';
+
+export interface AccountDeletionRequestRecord {
+  id: string;
+  user_id: string;
+  status: DeletionRequestStatus;
+  requested_at: string;
+  grace_period_ends_at: string;
+  reauthenticated_at: string | null;
+  cancelled_at: string | null;
+  completed_at: string | null;
+  attempts: number;
+  last_error: string | null;
+}
+
+export interface AccountDeletionStatusResponse {
+  gracePeriodDays: number;
+  retentionPolicy: readonly RetentionPolicyCategory[];
+  activeRequest: {
+    id: string;
+    status: DeletionRequestStatus;
+    requestedAt: string;
+    gracePeriodEndsAt: string;
+    cancelledAt: string | null;
+    completedAt: string | null;
+  } | null;
+}
+
+export class AccountDeletionError extends Error {
+  readonly statusCode: number;
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.name = 'AccountDeletionError';
+    this.statusCode = statusCode;
+  }
+}
+
+function toPublicRequest(row: AccountDeletionRequestRecord | null): AccountDeletionStatusResponse['activeRequest'] {
+  if (!row) return null;
+  return {
+    id: row.id,
+    status: row.status,
+    requestedAt: row.requested_at,
+    gracePeriodEndsAt: row.grace_period_ends_at,
+    cancelledAt: row.cancelled_at,
+    completedAt: row.completed_at,
+  };
+}
+
+export async function getAccountDeletionStatus(userId: string): Promise<AccountDeletionStatusResponse> {
+  const db = requireSupabaseDb();
+  const { data, error } = await db
+    .from('account_deletion_requests')
+    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, attempts, last_error')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle<AccountDeletionRequestRecord>();
+
+  if (error) {
+    throw new AccountDeletionError('Failed to load account deletion status.', 500);
+  }
+
+  return {
+    gracePeriodDays: resolveGracePeriodDays(),
+    retentionPolicy: CUSTOMER_DATA_RETENTION_POLICY,
+    activeRequest: toPublicRequest(data ?? null),
+  };
+}
+
+export async function requestAccountDeletion(
+  user: AuthenticatedUser,
+  input: {
+    confirmationPhrase?: string;
+    lastSignInAt?: string | null;
+    reauthenticated?: boolean;
+    now?: Date;
+  }
+): Promise<AccountDeletionStatusResponse> {
+  if (!isConfirmationValid(input.confirmationPhrase)) {
+    throw new AccountDeletionError(
+      'Please type "DELETE MY ACCOUNT" exactly to confirm account deletion.',
+      400
+    );
+  }
+
+  const now = input.now ?? new Date();
+  const hasRecentAuth =
+    input.reauthenticated === true || isRecentAuthentication(input.lastSignInAt, now);
+  if (!hasRecentAuth) {
+    throw new AccountDeletionError(
+      'Recent authentication is required before requesting account deletion. Please sign in again and retry.',
+      401
+    );
+  }
+
+  const db = requireSupabaseDb();
+
+  // Idempotency: return existing PENDING/PROCESSING request without creating duplicates
+  const { data: existing, error: lookupError } = await db
+    .from('account_deletion_requests')
+    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, attempts, last_error')
+    .eq('user_id', user.id)
+    .in('status', ['PENDING', 'PROCESSING'])
+    .limit(1)
+    .maybeSingle<AccountDeletionRequestRecord>();
+
+  if (lookupError) {
+    throw new AccountDeletionError('Failed to verify existing deletion requests.', 500);
+  }
+
+  if (existing) {
+    return {
+      gracePeriodDays: resolveGracePeriodDays(),
+      retentionPolicy: CUSTOMER_DATA_RETENTION_POLICY,
+      activeRequest: toPublicRequest(existing),
+    };
+  }
+
+  const gracePeriodDays = resolveGracePeriodDays();
+  const requestedAtIso = now.toISOString();
+  const graceEndsIso = computeGracePeriodEnd(now, gracePeriodDays);
+
+  const { data: inserted, error: insertError } = await db
+    .from('account_deletion_requests')
+    .insert({
+      user_id: user.id,
+      status: 'PENDING',
+      requested_at: requestedAtIso,
+      grace_period_ends_at: graceEndsIso,
+      reauthenticated_at: requestedAtIso,
+      retention_snapshot: {
+        gracePeriodDays,
+        categories: CUSTOMER_DATA_RETENTION_POLICY.map((c) => ({
+          category: c.category,
+          action: c.action,
+        })),
+      },
+      updated_at: requestedAtIso,
+    })
+    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, attempts, last_error')
+    .single<AccountDeletionRequestRecord>();
+
+  if (insertError || !inserted) {
+    throw new AccountDeletionError('Could not create account deletion request.', 500);
+  }
+
+  return {
+    gracePeriodDays,
+    retentionPolicy: CUSTOMER_DATA_RETENTION_POLICY,
+    activeRequest: toPublicRequest(inserted),
+  };
+}
+
+export async function cancelAccountDeletion(
+  userId: string,
+  now: Date = new Date()
+): Promise<AccountDeletionStatusResponse> {
+  const db = requireSupabaseDb();
+  const { data: existing, error: lookupError } = await db
+    .from('account_deletion_requests')
+    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, attempts, last_error')
+    .eq('user_id', userId)
+    .eq('status', 'PENDING')
+    .limit(1)
+    .maybeSingle<AccountDeletionRequestRecord>();
+
+  if (lookupError) {
+    throw new AccountDeletionError('Failed to look up deletion request.', 500);
+  }
+
+  if (!existing) {
+    throw new AccountDeletionError('No pending account deletion request found to cancel.', 404);
+  }
+
+  const nowIso = now.toISOString();
+  const { data: updated, error: updateError } = await db
+    .from('account_deletion_requests')
+    .update({
+      status: 'CANCELLED',
+      cancelled_at: nowIso,
+      updated_at: nowIso,
+    })
+    .eq('id', existing.id)
+    .eq('user_id', userId)
+    .eq('status', 'PENDING')
+    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, attempts, last_error')
+    .single<AccountDeletionRequestRecord>();
+
+  if (updateError || !updated) {
+    throw new AccountDeletionError('Failed to cancel pending deletion request.', 500);
+  }
+
+  return {
+    gracePeriodDays: resolveGracePeriodDays(),
+    retentionPolicy: CUSTOMER_DATA_RETENTION_POLICY,
+    activeRequest: toPublicRequest(updated),
+  };
+}
+
+export interface ProcessDeletionsSummary {
+  processed: number;
+  completed: number;
+  failed: number;
+  skipped: number;
+}
+
+export async function processDueAccountDeletions(
+  now: Date = new Date(),
+  batchSize = 25
+): Promise<ProcessDeletionsSummary> {
+  const db = requireSupabaseDb();
+  const nowIso = now.toISOString();
+  const summary: ProcessDeletionsSummary = {
+    processed: 0,
+    completed: 0,
+    failed: 0,
+    skipped: 0,
+  };
+
+  const { data: dueRequests, error: fetchError } = await db
+    .from('account_deletion_requests')
+    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, attempts, last_error')
+    .in('status', ['PENDING', 'PROCESSING'])
+    .lte('grace_period_ends_at', nowIso)
+    .lt('attempts', MAX_DELETION_ATTEMPTS)
+    .order('grace_period_ends_at', { ascending: true })
+    .limit(batchSize)
+    .returns<AccountDeletionRequestRecord[]>();
+
+  if (fetchError) {
+    throw new AccountDeletionError('Failed to query due account deletion requests.', 500);
+  }
+
+  for (const req of dueRequests ?? []) {
+    if (req.status === 'COMPLETED' || req.status === 'CANCELLED') {
+      summary.skipped += 1;
+      continue;
+    }
+
+    summary.processed += 1;
+    const nextAttempts = (req.attempts ?? 0) + 1;
+
+    const { error: claimError } = await db
+      .from('account_deletion_requests')
+      .update({
+        status: 'PROCESSING',
+        attempts: nextAttempts,
+        updated_at: nowIso,
+      })
+      .eq('id', req.id)
+      .eq('user_id', req.user_id);
+
+    if (claimError) {
+      summary.failed += 1;
+      continue;
+    }
+
+    try {
+      // 1. Delete non-essential personal preference rows
+      const favRes = await db.from('customer_favourites').delete().eq('user_id', req.user_id);
+      if (favRes.error) throw favRes.error;
+
+      // 2. Scrub free-text order notes while keeping financial totals & items intact
+      const ordersRes = await db
+        .from('orders')
+        .update({ special_instructions: null, updated_at: nowIso })
+        .eq('customer_id', req.user_id);
+      if (ordersRes.error) throw ordersRes.error;
+
+      // 3. Scrub free-text feedback reviews while preserving numeric ratings
+      const feedbackRes = await db
+        .from('feedback')
+        .update({ review: null, updated_at: nowIso })
+        .eq('customer_id', req.user_id);
+      if (feedbackRes.error) throw feedbackRes.error;
+
+      // 4. Anonymise profile PII while keeping referential FK integrity
+      const profileRes = await db
+        .from('profiles')
+        .update({
+          full_name: 'Deleted User',
+          phone: null,
+          email: buildRedactedEmail(req.user_id),
+          deleted_at: nowIso,
+          anonymized_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', req.user_id);
+      if (profileRes.error) throw profileRes.error;
+
+      // 5. Mark request COMPLETED
+      const doneRes = await db
+        .from('account_deletion_requests')
+        .update({
+          status: 'COMPLETED',
+          completed_at: nowIso,
+          last_error: null,
+          updated_at: nowIso,
+        })
+        .eq('id', req.id)
+        .eq('user_id', req.user_id);
+      if (doneRes.error) throw doneRes.error;
+
+      summary.completed += 1;
+    } catch (err) {
+      await db
+        .from('account_deletion_requests')
+        .update({
+          last_error: sanitizeDeletionError(err),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', req.id)
+        .eq('user_id', req.user_id);
+      summary.failed += 1;
+    }
+  }
+
+  return summary;
+}

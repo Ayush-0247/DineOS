@@ -1,0 +1,31 @@
+# Customer Account Deletion & Data Retention Policy
+
+DineOS provides a self-service customer account deletion workflow from `/customer/profile` (`GET`/`POST`/`DELETE` `/api/customer/account-deletion`) backed by a configurable cooling-off grace period and an idempotent background anonymisation worker (`/api/cron/account-deletions`).
+
+## Security & Verification Requirements
+
+- **Authenticated ownership:** All deletion status, request, and cancellation endpoints require an active authenticated session (`requireAuth()`). Cross-account identifiers (`customerId` / `userId`) are rejected with `403`.
+- **CSRF / same-origin protection:** Mutating requests (`POST`, `DELETE`) verify the `Origin` / `Referer` header against `getAppOrigin(request)`.
+- **Identity & re-verification:** Requesting deletion requires typing the exact confirmation phrase (`DELETE MY ACCOUNT`) and passing the recent-authentication window check (`ACCOUNT_DELETION_REAUTH_MINUTES`, default `15` minutes, when `lastSignInAt` is available).
+
+## Configurable Grace Period
+
+- Controlled by `ACCOUNT_DELETION_GRACE_DAYS` (default `14` days, clamped to `1..90` days).
+- While a request is `PENDING` and `grace_period_ends_at` has not elapsed, the customer can cancel the request from `/customer/profile` or `DELETE /api/customer/account-deletion`.
+
+## Data Retention & Anonymisation Matrix
+
+| Data Category | Action After Grace Period | Rationale |
+| --- | --- | --- |
+| **Customer Profile (`profiles`)** | **Anonymised / Cleared:** `full_name` replaced with `'Deleted User'`, `phone` cleared to `NULL`, `email` replaced with `deleted-<id>@redacted.invalid`, `deleted_at` & `anonymized_at` timestamps set | Removes directly identifying PII while preserving internal foreign-key integrity |
+| **Favourites (`customer_favourites`)** | **Deleted:** All saved menu favourites for the user are removed | Non-essential personal preference data |
+| **Orders (`orders` & `order_items`)** | **Financials Retained, Notes Cleared:** Line items, tax, service charge, discount, and total amounts are retained; `special_instructions` is cleared to `NULL` | Tax, accounting, and restaurant reconciliation compliance |
+| **Payments (`payments`)** | **Minimum Record Retained:** Payment ID, amount, method, status, and timestamp retained; no raw card/PII added | Payment reconciliation, refund, and chargeback defense |
+| **Receipts (`receipts`)** | **Minimum Record Retained:** Receipt number, document type, and generation timestamp retained | Statutory invoice/receipt numbering continuity |
+| **Feedback (`feedback`)** | **Anonymised:** Free-text `review` cleared to `NULL` while preserving aggregate numeric ratings (`overall_rating`, `food_rating`, `service_rating`, `wait_time_rating`) | Prevents free-text PII retention without corrupting restaurant rating aggregates |
+| **Audit History (`audit_logs`)** | **Minimum Non-PII Event Retained:** Records `actor_id` / entity reference, action (`customer.account_deletion_*`), and timestamps without logging email, phone, or credentials | Security & compliance auditability |
+
+## Worker Idempotency & Retries
+
+- `processDueAccountDeletions()` processes `PENDING` requests past `grace_period_ends_at` (and `PROCESSING` retries under `MAX_DELETION_ATTEMPTS = 5`).
+- Already `COMPLETED` requests are skipped idempotently, and failures record a sanitized non-PII error summary while incrementing `attempts` for safe retry.
