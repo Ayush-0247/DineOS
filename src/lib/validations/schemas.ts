@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { HANDOVER_AREAS, HANDOVER_MAX_LENGTH, HANDOVER_STATUSES } from '@/services/handovers/logic';
 import { validateAvailabilitySchedule, type Weekday } from '@/services/menu/availability';
 
 export const slugRegex = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -629,3 +630,24 @@ export const receiptEmailRequestSchema = z
   .strict();
 
 export type StaffAuditLogQuery = z.infer<typeof staffAuditLogQuerySchema>;
+
+export const createHandoverSchema = z.strictObject({
+  content: z.string().trim().min(1, 'Enter a handover note.').max(HANDOVER_MAX_LENGTH)
+    .refine(value => !value.includes('\0'), 'Invalid note content.'),
+  area: z.enum(HANDOVER_AREAS).default('GENERAL'),
+  shiftId: z.uuid().optional(),
+});
+
+export const handoverActionSchema = z.strictObject({
+  action: z.enum(['ACKNOWLEDGE', 'RESOLVE']),
+});
+
+const handoverDate = z.iso.date().refine(date => !date.startsWith('0000'));
+export const handoverQuerySchema = z.strictObject({
+  status: z.enum(HANDOVER_STATUSES).optional(),
+  area: z.enum(HANDOVER_AREAS).optional(),
+  from: handoverDate.optional(),
+  to: handoverDate.optional(),
+  page: z.coerce.number().int().min(1).max(10000).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+}).refine(q => !q.from || !q.to || q.from <= q.to, 'End date must be on or after start date.');
