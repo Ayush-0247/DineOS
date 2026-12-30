@@ -24,9 +24,9 @@ DineOS provides a self-service customer account deletion workflow from `/custome
 | **Payments (`payments`)** | **Minimum Record Retained:** Payment ID, amount, method, status, and timestamp retained; no raw card/PII added | Payment reconciliation, refund, and chargeback defense |
 | **Receipts (`receipts`)** | **Minimum Record Retained:** Receipt number, document type, and generation timestamp retained | Statutory invoice/receipt numbering continuity |
 | **Feedback (`feedback`)** | **Anonymised:** Free-text `review` cleared to `NULL` while preserving aggregate numeric ratings (`overall_rating`, `food_rating`, `service_rating`, `wait_time_rating`) | Prevents free-text PII retention without corrupting restaurant rating aggregates |
-| **Audit History (`audit_logs`)** | **Minimum Non-PII Event Retained:** Records `actor_id` / entity reference, action (`customer.account_deletion_*`), and timestamps without logging email, phone, or credentials | Security & compliance auditability |
+| **Audit History (`staff_audit_logs`)** | **Minimum Non-PII Event Retained:** On completion the worker inserts one `customer.account_deletion_completed` event with `actor_user_id`, `entity_type = 'account_deletion_request'`, the request ID as `entity_id`, and the attempt count in `metadata` — without logging email, phone, or credentials | Security & compliance auditability |
 
 ## Worker Idempotency & Retries
 
-- `processDueAccountDeletions()` processes `PENDING` requests past `grace_period_ends_at` (and `PROCESSING` retries under `MAX_DELETION_ATTEMPTS = 5`).
+- `processDueAccountDeletions()` processes `PENDING` requests past `grace_period_ends_at` (and `PROCESSING` retries under `MAX_DELETION_ATTEMPTS = 5`). Each request is claimed with an atomic compare-and-swap update guarded on its fetched `status` and `attempts`, so a request cancelled after the worker fetched it is never overwritten, and concurrent cron invocations cannot process the same request twice — the losing worker skips it.
 - Already `COMPLETED` requests are skipped idempotently, and failures record a sanitized non-PII error summary while incrementing `attempts` for safe retry.

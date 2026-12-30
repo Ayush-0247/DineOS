@@ -29,6 +29,96 @@ beforeEach(() => {
   mocks.requireSupabaseDb.mockReset();
 });
 
+// Chainable, thenable Supabase query-builder mock: any number of .eq() calls,
+// optionally ending in .select().maybeSingle(), or awaited directly.
+function eqChain(result: { data?: unknown; error: unknown }) {
+  const chain: Record<string, unknown> = {
+    eq: () => chain,
+    select: () => ({ maybeSingle: async () => result }),
+    then: (resolve: (v: unknown) => void) => resolve(result),
+  };
+  return chain;
+}
+
+function dueRequestRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'req-due',
+    user_id: 'cust-1',
+    status: 'PENDING',
+    requested_at: '2026-12-01T00:00:00.000Z',
+    grace_period_ends_at: '2026-12-15T00:00:00.000Z',
+    reauthenticated_at: '2026-12-01T00:00:00.000Z',
+    cancelled_at: null,
+    completed_at: null,
+    attempts: 0,
+    last_error: null,
+    ...overrides,
+  };
+}
+
+// Worker DB mock. claimData=null simulates losing the atomic claim
+// (cancelled after fetch, or a concurrent worker claimed first).
+function workerDb(options: {
+  dueRows: unknown[];
+  claimData?: unknown;
+  authError?: { message: string } | null;
+  ops?: Array<{ table: string; op: string; payload?: unknown }>;
+  reqUpdates?: Array<Record<string, unknown>>;
+  authUpdates?: Array<{ uid: string; attrs: Record<string, unknown> }>;
+}) {
+  const claimData = options.claimData === undefined ? { id: 'req-due' } : options.claimData;
+  return {
+    auth: {
+      admin: {
+        updateUserById: async (uid: string, attrs: Record<string, unknown>) => {
+          options.authUpdates?.push({ uid, attrs });
+          return { error: options.authError ?? null };
+        },
+        signOut: async () => ({ error: null }),
+      },
+    },
+    from: (table: string) => {
+      if (table === 'account_deletion_requests') {
+        return {
+          select: () => ({
+            in: () => ({
+              lte: () => ({
+                lt: () => ({
+                  order: () => ({
+                    limit: () => ({
+                      returns: async () => ({ data: options.dueRows, error: null }),
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+          update: (payload: Record<string, unknown>) => {
+            options.ops?.push({ table, op: 'update', payload });
+            options.reqUpdates?.push(payload);
+            const isClaim = payload.status === 'PROCESSING';
+            return eqChain({ data: isClaim ? claimData : { id: 'req-due' }, error: null });
+          },
+        };
+      }
+      return {
+        delete: () => {
+          options.ops?.push({ table, op: 'delete' });
+          return { eq: async () => ({ error: null }) };
+        },
+        update: (payload: unknown) => {
+          options.ops?.push({ table, op: 'update', payload });
+          return { eq: async () => ({ error: null }) };
+        },
+        insert: async (payload: unknown) => {
+          options.ops?.push({ table, op: 'insert', payload });
+          return { error: null };
+        },
+      };
+    },
+  };
+}
+
 describe('account deletion logic (#155)', () => {
   it('validates confirmation phrase, grace period bounds, and recent authentication', () => {
     expect(isConfirmationValid(ACCOUNT_DELETION_CONFIRMATION_PHRASE)).toBe(true);
@@ -216,54 +306,9 @@ describe('account deletion service workflow (#155)', () => {
     ];
 
     const authUpdates: Array<{ uid: string; attrs: Record<string, unknown> }> = [];
-    mocks.requireSupabaseDb.mockReturnValue({
-      auth: {
-        admin: {
-          updateUserById: async (uid: string, attrs: Record<string, unknown>) => {
-            authUpdates.push({ uid, attrs });
-            return { error: null };
-          },
-          signOut: async () => ({ error: null }),
-        },
-      },
-      from: (table: string) => {
-        if (table === 'account_deletion_requests') {
-          return {
-            select: () => ({
-              in: () => ({
-                lte: () => ({
-                  lt: () => ({
-                    order: () => ({
-                      limit: () => ({
-                        returns: async () => ({ data: dueRows, error: null }),
-                      }),
-                    }),
-                  }),
-                }),
-              }),
-            }),
-            update: (payload: unknown) => {
-              ops.push({ table, op: 'update', payload });
-              return {
-                eq: () => ({
-                  eq: async () => ({ error: null }),
-                }),
-              };
-            },
-          };
-        }
-        return {
-          delete: () => {
-            ops.push({ table, op: 'delete' });
-            return { eq: async () => ({ error: null }) };
-          },
-          update: (payload: unknown) => {
-            ops.push({ table, op: 'update', payload });
-            return { eq: async () => ({ error: null }) };
-          },
-        };
-      },
-    });
+    mocks.requireSupabaseDb.mockReturnValue(
+      workerDb({ dueRows, ops, authUpdates })
+    );
 
     const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
     expect(summary).toEqual({ processed: 1, completed: 1, failed: 0, skipped: 0 });
@@ -276,6 +321,13 @@ describe('account deletion service workflow (#155)', () => {
     expect(authUpdates[0]?.attrs.email).toBe('deleted-cust-1@redacted.invalid');
     expect(authUpdates[0]?.attrs.ban_duration).toBe('876000h');
     expect(authUpdates[0]?.attrs.phone).toBe('');
+    const auditOp = ops.find((o) => o.table === 'staff_audit_logs' && o.op === 'insert');
+    expect(auditOp?.payload).toMatchObject({
+      actor_user_id: 'cust-1',
+      action: 'customer.account_deletion_completed',
+      entity_type: 'account_deletion_request',
+      entity_id: 'req-due',
+    });
     // Payments and receipts are never deleted
     expect(ops.some((o) => o.table === 'payments' || o.table === 'receipts')).toBe(false);
   });
@@ -297,42 +349,13 @@ describe('account deletion service workflow (#155)', () => {
       },
     ];
 
-    mocks.requireSupabaseDb.mockReturnValue({
-      auth: {
-        admin: {
-          updateUserById: async () => ({
-            error: { message: 'Auth update failed for cust@example.com' },
-          }),
-        },
-      },
-      from: (table: string) => {
-        if (table === 'account_deletion_requests') {
-          return {
-            select: () => ({
-              in: () => ({
-                lte: () => ({
-                  lt: () => ({
-                    order: () => ({
-                      limit: () => ({
-                        returns: async () => ({ data: dueRows, error: null }),
-                      }),
-                    }),
-                  }),
-                }),
-              }),
-            }),
-            update: (payload: Record<string, unknown>) => {
-              reqUpdates.push(payload);
-              return { eq: () => ({ eq: async () => ({ error: null }) }) };
-            },
-          };
-        }
-        return {
-          delete: () => ({ eq: async () => ({ error: null }) }),
-          update: () => ({ eq: async () => ({ error: null }) }),
-        };
-      },
-    });
+    mocks.requireSupabaseDb.mockReturnValue(
+      workerDb({
+        dueRows,
+        reqUpdates,
+        authError: { message: 'Auth update failed for cust@example.com' },
+      })
+    );
 
     const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
     expect(summary).toEqual({ processed: 1, completed: 0, failed: 1, skipped: 0 });
@@ -340,5 +363,34 @@ describe('account deletion service workflow (#155)', () => {
     const errUpdate = reqUpdates.find((u) => typeof u.last_error === 'string');
     expect(errUpdate?.last_error).toContain('[redacted-email]');
     expect(String(errUpdate?.last_error)).not.toContain('cust@example.com');
+  });
+
+  it('skips a request cancelled after the worker fetched it (claim matches zero rows)', async () => {
+    const ops: Array<{ table: string; op: string; payload?: unknown }> = [];
+    const authUpdates: Array<{ uid: string; attrs: Record<string, unknown> }> = [];
+    mocks.requireSupabaseDb.mockReturnValue(
+      workerDb({ dueRows: [dueRequestRow()], claimData: null, ops, authUpdates })
+    );
+
+    const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
+    expect(summary).toEqual({ processed: 0, completed: 0, failed: 0, skipped: 1 });
+    // Nothing was anonymised, deleted, or Auth-disabled for a cancelled request
+    expect(ops.filter((o) => o.table !== 'account_deletion_requests')).toHaveLength(0);
+    expect(authUpdates).toHaveLength(0);
+  });
+
+  it('skips a PROCESSING request already claimed by a concurrent worker', async () => {
+    const ops: Array<{ table: string; op: string; payload?: unknown }> = [];
+    mocks.requireSupabaseDb.mockReturnValue(
+      workerDb({
+        dueRows: [dueRequestRow({ status: 'PROCESSING', attempts: 1 })],
+        claimData: null,
+        ops,
+      })
+    );
+
+    const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
+    expect(summary).toEqual({ processed: 0, completed: 0, failed: 0, skipped: 1 });
+    expect(ops.filter((o) => o.table !== 'account_deletion_requests')).toHaveLength(0);
   });
 });

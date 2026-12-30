@@ -253,10 +253,16 @@ export async function processDueAccountDeletions(
       continue;
     }
 
-    summary.processed += 1;
     const nextAttempts = (req.attempts ?? 0) + 1;
 
-    const { error: claimError } = await db
+    // Atomic compare-and-swap claim: the update only lands if the row is
+    // still in the exact state this worker fetched (same status and same
+    // attempts counter). A cancellation after the fetch (PENDING ->
+    // CANCELLED) or a concurrent worker claiming the same request (status
+    // and/or attempts already advanced) makes the claim match zero rows,
+    // so this worker skips the request instead of overwriting CANCELLED
+    // or processing the same deletion twice.
+    const { data: claimed, error: claimError } = await db
       .from('account_deletion_requests')
       .update({
         status: 'PROCESSING',
@@ -264,12 +270,23 @@ export async function processDueAccountDeletions(
         updated_at: nowIso,
       })
       .eq('id', req.id)
-      .eq('user_id', req.user_id);
+      .eq('user_id', req.user_id)
+      .eq('status', req.status)
+      .eq('attempts', req.attempts ?? 0)
+      .select('id')
+      .maybeSingle<{ id: string }>();
 
     if (claimError) {
       summary.failed += 1;
       continue;
     }
+
+    if (!claimed) {
+      summary.skipped += 1;
+      continue;
+    }
+
+    summary.processed += 1;
 
     try {
       // 1. Delete non-essential personal preference rows
@@ -340,7 +357,22 @@ export async function processDueAccountDeletions(
         await adminAuth.signOut(req.user_id, 'global').catch(() => undefined);
       }
 
-      // 6. Mark request COMPLETED only after Auth account is disabled and PII is scrubbed
+      // 6. Record a non-PII audit event in staff_audit_logs (the project's
+      //    existing audit table) before completion, so a completed deletion
+      //    always has a corresponding audit trail entry.
+      const auditRes = await db.from('staff_audit_logs').insert({
+        restaurant_id: null,
+        actor_user_id: req.user_id,
+        action: 'customer.account_deletion_completed',
+        entity_type: 'account_deletion_request',
+        entity_id: req.id,
+        metadata: { attempts: nextAttempts },
+      });
+      if (auditRes.error) throw auditRes.error;
+
+      // 7. Mark request COMPLETED only after Auth account is disabled, PII
+      //    is scrubbed and the audit event is written. The status/attempts
+      //    guards ensure only the worker that owns this claim completes it.
       const doneRes = await db
         .from('account_deletion_requests')
         .update({
@@ -350,8 +382,15 @@ export async function processDueAccountDeletions(
           updated_at: nowIso,
         })
         .eq('id', req.id)
-        .eq('user_id', req.user_id);
+        .eq('user_id', req.user_id)
+        .eq('status', 'PROCESSING')
+        .eq('attempts', nextAttempts)
+        .select('id')
+        .maybeSingle<{ id: string }>();
       if (doneRes.error) throw doneRes.error;
+      if (!doneRes.data) {
+        throw new Error('Account deletion claim was lost before completion.');
+      }
 
       summary.completed += 1;
     } catch (err) {
@@ -362,7 +401,9 @@ export async function processDueAccountDeletions(
           updated_at: new Date().toISOString(),
         })
         .eq('id', req.id)
-        .eq('user_id', req.user_id);
+        .eq('user_id', req.user_id)
+        .eq('status', 'PROCESSING')
+        .eq('attempts', nextAttempts);
       summary.failed += 1;
     }
   }
