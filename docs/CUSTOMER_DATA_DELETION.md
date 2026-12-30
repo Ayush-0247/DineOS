@@ -18,6 +18,7 @@ DineOS provides a self-service customer account deletion workflow from `/custome
 | Data Category | Action After Grace Period | Rationale |
 | --- | --- | --- |
 | **Customer Profile (`profiles`)** | **Anonymised / Cleared:** `full_name` replaced with `'Deleted User'`, `phone` cleared to `NULL`, `email` replaced with `deleted-<id>@redacted.invalid`, `deleted_at` & `anonymized_at` timestamps set | Removes directly identifying PII while preserving internal foreign-key integrity |
+| **Auth Account (`auth.users`)** | **Disabled & Scrubbed:** User banned (`876000h`), random unrecoverable password set, `email` replaced with `deleted-<id>@redacted.invalid`, `phone` & `user_metadata` scrubbed, active sessions revoked | Prevents sign-in after deletion without triggering `ON DELETE CASCADE` on retained financial/audit rows |
 | **Favourites (`customer_favourites`)** | **Deleted:** All saved menu favourites for the user are removed | Non-essential personal preference data |
 | **Orders (`orders` & `order_items`)** | **Financials Retained, Notes Cleared:** Line items, tax, service charge, discount, and total amounts are retained; `special_instructions` is cleared to `NULL` | Tax, accounting, and restaurant reconciliation compliance |
 | **Payments (`payments`)** | **Minimum Record Retained:** Payment ID, amount, method, status, and timestamp retained; no raw card/PII added | Payment reconciliation, refund, and chargeback defense |

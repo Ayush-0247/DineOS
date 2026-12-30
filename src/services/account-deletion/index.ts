@@ -1,4 +1,5 @@
 import 'server-only';
+import { randomBytes } from 'node:crypto';
 import { requireSupabaseDb } from '@/lib/db';
 import type { AuthenticatedUser } from '@/lib/auth/session';
 import {
@@ -290,12 +291,13 @@ export async function processDueAccountDeletions(
       if (feedbackRes.error) throw feedbackRes.error;
 
       // 4. Anonymise profile PII while keeping referential FK integrity
+      const redactedEmail = buildRedactedEmail(req.user_id);
       const profileRes = await db
         .from('profiles')
         .update({
           full_name: 'Deleted User',
           phone: null,
-          email: buildRedactedEmail(req.user_id),
+          email: redactedEmail,
           deleted_at: nowIso,
           anonymized_at: nowIso,
           updated_at: nowIso,
@@ -303,7 +305,42 @@ export async function processDueAccountDeletions(
         .eq('id', req.user_id);
       if (profileRes.error) throw profileRes.error;
 
-      // 5. Mark request COMPLETED
+      // 5. Disable & scrub the Supabase Auth account without triggering ON DELETE CASCADE
+      //    so required financial records (orders/payments/receipts) and audit trails remain intact.
+      const adminAuth = (db as unknown as {
+        auth?: {
+          admin?: {
+            updateUserById?: (
+              uid: string,
+              attrs: Record<string, unknown>
+            ) => Promise<{ error: { message?: string } | null }>;
+            signOut?: (jwtOrUid: string, scope?: string) => Promise<{ error: { message?: string } | null }>;
+          };
+        };
+      }).auth?.admin;
+
+      if (!adminAuth?.updateUserById) {
+        throw new Error('Supabase Auth admin client is unavailable to disable deleted user.');
+      }
+
+      const authUpdateRes = await adminAuth.updateUserById(req.user_id, {
+        email: redactedEmail,
+        email_confirm: true,
+        phone: '',
+        password: randomBytes(32).toString('hex'),
+        ban_duration: '876000h',
+        user_metadata: { full_name: 'Deleted User', deleted: true, anonymized_at: nowIso },
+        app_metadata: { deleted: true, anonymized_at: nowIso },
+      });
+      if (authUpdateRes.error) {
+        throw new Error(authUpdateRes.error.message || 'Failed to disable Supabase Auth user.');
+      }
+
+      if (typeof adminAuth.signOut === 'function') {
+        await adminAuth.signOut(req.user_id, 'global').catch(() => undefined);
+      }
+
+      // 6. Mark request COMPLETED only after Auth account is disabled and PII is scrubbed
       const doneRes = await db
         .from('account_deletion_requests')
         .update({

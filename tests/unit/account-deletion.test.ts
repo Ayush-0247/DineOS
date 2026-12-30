@@ -215,7 +215,17 @@ describe('account deletion service workflow (#155)', () => {
       },
     ];
 
+    const authUpdates: Array<{ uid: string; attrs: Record<string, unknown> }> = [];
     mocks.requireSupabaseDb.mockReturnValue({
+      auth: {
+        admin: {
+          updateUserById: async (uid: string, attrs: Record<string, unknown>) => {
+            authUpdates.push({ uid, attrs });
+            return { error: null };
+          },
+          signOut: async () => ({ error: null }),
+        },
+      },
       from: (table: string) => {
         if (table === 'account_deletion_requests') {
           return {
@@ -261,7 +271,74 @@ describe('account deletion service workflow (#155)', () => {
     expect(ops.some((o) => o.table === 'orders' && o.op === 'update')).toBe(true);
     expect(ops.some((o) => o.table === 'feedback' && o.op === 'update')).toBe(true);
     expect(ops.some((o) => o.table === 'profiles' && o.op === 'update')).toBe(true);
+    expect(authUpdates).toHaveLength(1);
+    expect(authUpdates[0]?.uid).toBe('cust-1');
+    expect(authUpdates[0]?.attrs.email).toBe('deleted-cust-1@redacted.invalid');
+    expect(authUpdates[0]?.attrs.ban_duration).toBe('876000h');
+    expect(authUpdates[0]?.attrs.phone).toBe('');
     // Payments and receipts are never deleted
     expect(ops.some((o) => o.table === 'payments' || o.table === 'receipts')).toBe(false);
+  });
+
+  it('records sanitized failure and does not mark COMPLETED if Supabase Auth deactivation fails', async () => {
+    const reqUpdates: Array<Record<string, unknown>> = [];
+    const dueRows = [
+      {
+        id: 'req-auth-fail',
+        user_id: 'cust-auth-fail',
+        status: 'PENDING',
+        requested_at: '2026-12-01T00:00:00.000Z',
+        grace_period_ends_at: '2026-12-15T00:00:00.000Z',
+        reauthenticated_at: '2026-12-01T00:00:00.000Z',
+        cancelled_at: null,
+        completed_at: null,
+        attempts: 0,
+        last_error: null,
+      },
+    ];
+
+    mocks.requireSupabaseDb.mockReturnValue({
+      auth: {
+        admin: {
+          updateUserById: async () => ({
+            error: { message: 'Auth update failed for cust@example.com' },
+          }),
+        },
+      },
+      from: (table: string) => {
+        if (table === 'account_deletion_requests') {
+          return {
+            select: () => ({
+              in: () => ({
+                lte: () => ({
+                  lt: () => ({
+                    order: () => ({
+                      limit: () => ({
+                        returns: async () => ({ data: dueRows, error: null }),
+                      }),
+                    }),
+                  }),
+                }),
+              }),
+            }),
+            update: (payload: Record<string, unknown>) => {
+              reqUpdates.push(payload);
+              return { eq: () => ({ eq: async () => ({ error: null }) }) };
+            },
+          };
+        }
+        return {
+          delete: () => ({ eq: async () => ({ error: null }) }),
+          update: () => ({ eq: async () => ({ error: null }) }),
+        };
+      },
+    });
+
+    const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
+    expect(summary).toEqual({ processed: 1, completed: 0, failed: 1, skipped: 0 });
+    expect(reqUpdates.some((u) => u.status === 'COMPLETED')).toBe(false);
+    const errUpdate = reqUpdates.find((u) => typeof u.last_error === 'string');
+    expect(errUpdate?.last_error).toContain('[redacted-email]');
+    expect(String(errUpdate?.last_error)).not.toContain('cust@example.com');
   });
 });
