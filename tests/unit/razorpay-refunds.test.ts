@@ -289,7 +289,6 @@ describe('refundPaymentRecord', () => {
 
   it.each([
     ['the lookup fails', () => json({}, 500), null],
-    ['the first page is full', () => json({ items: Array(100).fill({}) }), null],
     ['a known refund id is missing', () => json({ items: [] }), 'rfnd_1'],
   ])('stays pending without a POST when %s', async (_name, respond, providerRefundId) => {
     created = false;
@@ -299,6 +298,137 @@ describe('refundPaymentRecord', () => {
     expect((await refund()).refund?.status).toBe('PENDING');
     expect(methods()).toEqual(['GET']);
     expect(recorded()).toHaveLength(0);
+  });
+
+  describe('lookup pagination', () => {
+    const others = (count: number, page = 0) =>
+      Array.from({ length: count }, (_, i) =>
+        entity({ id: `rfnd_other_${page}_${i}`, receipt: `other-${page}-${i}` })
+      );
+    const pageOf = (items: unknown[]) => json({ entity: 'collection', count: items.length, items });
+    const lookups = () =>
+      fetchMock.mock.calls
+        .filter(([, init]) => init?.method !== 'POST')
+        .map(([url]) => new URL(url).search);
+
+    beforeEach(() => {
+      created = false;
+    });
+
+    it.each([
+      ['receipt', null, {}],
+      ['notes.refund_id', null, { receipt: null, notes: { refund_id: 'refund-1' } }],
+      ['provider refund id', 'rfnd_1', { receipt: null }],
+    ])('finds a refund on page two by %s', async (_name, providerRefundId, over) => {
+      refundRow.provider_refund_id = providerRefundId;
+      fetchMock
+        .mockResolvedValueOnce(pageOf(others(100)))
+        .mockResolvedValueOnce(pageOf([...others(3, 1), entity(over)]));
+      expect((await refund()).refund?.status).toBe('PROCESSED');
+      expect(lookups()).toEqual(['?count=100', '?count=100&skip=100']);
+      expect(methods()).toEqual(['GET', 'GET']);
+      expect(recorded()).toHaveLength(1);
+      expect(recorded()[0]).toMatchObject({ p_status: 'PROCESSED', p_provider_refund_id: 'rfnd_1' });
+    });
+
+    it('finds a refund on a later page and stops there', async () => {
+      fetchMock
+        .mockResolvedValueOnce(pageOf(others(100)))
+        .mockResolvedValueOnce(pageOf(others(100, 1)))
+        .mockResolvedValueOnce(pageOf([entity(), ...others(99, 2)]));
+      expect((await refund()).refund?.status).toBe('PROCESSED');
+      expect(lookups()).toEqual(['?count=100', '?count=100&skip=100', '?count=100&skip=200']);
+      expect(methods()).not.toContain('POST');
+    });
+
+    it('stops on a full first page that holds the refund', async () => {
+      fetchMock.mockResolvedValueOnce(pageOf([...others(99), entity()]));
+      expect((await refund()).refund?.status).toBe('PROCESSED');
+      expect(methods()).toEqual(['GET']);
+    });
+
+    it.each([
+      ['exactly 100', 0],
+      ['more than 100', 40],
+    ])('resends only after the last page when %s refunds do not match', async (_name, rest) => {
+      fetchMock
+        .mockResolvedValueOnce(pageOf(others(100)))
+        .mockResolvedValueOnce(pageOf(others(rest, 1)))
+        .mockResolvedValueOnce(json(entity()));
+      expect((await refund()).refund?.status).toBe('PROCESSED');
+      expect(methods()).toEqual(['GET', 'GET', 'POST']);
+    });
+
+    it('records FAILED only after every page was checked for a rejected refund', async () => {
+      created = true;
+      fetchMock
+        .mockResolvedValueOnce(rejection('Insufficient balance'))
+        .mockResolvedValueOnce(pageOf(others(100)))
+        .mockResolvedValueOnce(pageOf(others(1, 1)));
+      await expect(refund()).rejects.toMatchObject({ statusCode: 502 });
+      expect(methods()).toEqual(['POST', 'GET', 'GET']);
+      expect(recorded()[0]).toMatchObject({ p_status: 'FAILED' });
+    });
+
+    const interruptions: [string, () => Promise<Response>][] = [
+      ['a timeout', timeout],
+      ['a network error', () => Promise.reject(new TypeError('fetch failed'))],
+      ['a 429', async () => json({}, 429)],
+      ['a 5xx', async () => json({}, 503)],
+      ['a 4xx with a list body', async () => json({ items: [] }, 400)],
+      ['unparsable JSON', async () => new Response('<html>')],
+      ['a null body', async () => json(null)],
+      ['no items', async () => json({ count: 0 })],
+      ['items that are not a list', async () => json({ count: 0, items: {} })],
+      ['a null item', async () => json({ items: [null] })],
+      ['an item without an id', async () => json({ items: [{}] })],
+      ['a count that differs from the items', async () => json({ count: 5, items: [] })],
+      ['more items than requested', async () => pageOf(others(101, 1))],
+      ['a match with another amount', async () => pageOf([entity({ amount: 1 })])],
+    ];
+
+    it.each(interruptions)('stays pending without a POST when page two gets %s', async (_name, respond) => {
+      fetchMock.mockResolvedValueOnce(pageOf(others(100))).mockImplementationOnce(respond);
+      expect((await refund()).refund?.status).toBe('PENDING');
+      expect(methods()).toEqual(['GET', 'GET']);
+      expect(recorded()).toHaveLength(0);
+    });
+
+    it('does not record FAILED when the check after a rejection is interrupted', async () => {
+      created = true;
+      fetchMock
+        .mockResolvedValueOnce(rejection('Insufficient balance'))
+        .mockResolvedValueOnce(pageOf(others(100)))
+        .mockResolvedValueOnce(json({}, 429));
+      expect((await refund()).refund?.status).toBe('PENDING');
+      expect(recorded()).toHaveLength(0);
+    });
+
+    it('gives up after 20 full pages and stays pending', async () => {
+      fetchMock.mockImplementation(async () => pageOf(others(100)));
+      expect((await refund()).refund?.status).toBe('PENDING');
+      expect(methods()).toEqual(Array(20).fill('GET'));
+      expect(lookups().at(-1)).toBe('?count=100&skip=1900');
+      expect(recorded()).toHaveLength(0);
+    });
+
+    it('shares one deadline across all pages', async () => {
+      const deadline = new AbortController();
+      const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+      try {
+        fetchMock.mockImplementation(async (_url, init) => {
+          init.signal.throwIfAborted();
+          if (fetchMock.mock.calls.length === 2) deadline.abort();
+          return pageOf(others(100));
+        });
+        expect((await refund()).refund?.status).toBe('PENDING');
+        expect(timeoutSpy).toHaveBeenCalledExactlyOnceWith(15000);
+        expect(methods()).toEqual(['GET', 'GET', 'GET']);
+        expect(recorded()).toHaveLength(0);
+      } finally {
+        timeoutSpy.mockRestore();
+      }
+    });
   });
 
   it('does not reserve without credentials', async () => {

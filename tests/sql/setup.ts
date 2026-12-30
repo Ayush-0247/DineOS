@@ -25,7 +25,8 @@ CREATE TABLE auth.users (id UUID PRIMARY KEY, email TEXT, raw_user_meta_data JSO
 CREATE FUNCTION auth.uid() RETURNS UUID LANGUAGE sql
   AS $$ SELECT NULLIF(current_setting('test.uid', true), '')::uuid $$;
 CREATE SCHEMA storage;
-CREATE TABLE storage.buckets (id TEXT PRIMARY KEY, name TEXT, public BOOLEAN);
+CREATE TABLE storage.buckets (id TEXT PRIMARY KEY, name TEXT, public BOOLEAN,
+  file_size_limit BIGINT, allowed_mime_types TEXT[]);
 CREATE TABLE storage.objects (id UUID, bucket_id TEXT, name TEXT, owner UUID);
 `;
 
@@ -36,9 +37,9 @@ const MIGRATIONS = [
   '00006_razorpay_refund_confirmation.sql',
   // Applied twice to prove it can be re-run.
   '00006_razorpay_refund_confirmation.sql',
-  '00029_razorpay_checkout_reservations.sql',
+  '00034_razorpay_checkout_reservations.sql',
   // Applied twice to prove it can be re-run.
-  '00029_razorpay_checkout_reservations.sql',
+  '00034_razorpay_checkout_reservations.sql',
 ];
 
 export async function setupSchema(db: Db) {

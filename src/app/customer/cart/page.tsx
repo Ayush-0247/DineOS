@@ -211,6 +211,13 @@ export default function CustomerCartPage() {
         <Badge tone="accent">{t('cart.itemsCount', { count: items.reduce((s, i) => s + i.quantity, 0) })}</Badge>
       </div>
 
+      {/* The button stays enabled: a retry of an order placed before closing must still go through. */}
+      {!ctx.dining.restaurant.isOpen && (
+        <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          {t('common.restaurantClosed')}
+        </p>
+      )}
+
       <form onSubmit={handlePlaceOrder} className="grid gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7 space-y-4">
           <Card className="divide-y divide-[#171717]/8">

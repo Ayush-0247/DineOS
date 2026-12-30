@@ -1,4 +1,6 @@
 import 'server-only';
+import type { DbOrderRow } from '@/types/database';
+import { notifyOrderCustomer } from '@/services/notifications';
 
 import type { ActiveMembershipContext } from '@/lib/auth/session';
 import { requireSupabaseDb, unwrapData, unwrapList, unwrapMaybe, unwrapVoid } from '@/lib/db';
@@ -140,7 +142,7 @@ export async function transitionStationTicket(
     throw new DomainError('Invalid station transition.',400);
   }
   const result=unwrapData<{
-    ticket:{id:string;status:string};order:{id:string;order_number:number;status:string};
+    ticket:{id:string;status:string};order:DbOrderRow;
     orderBecameReady:boolean;
     lowStockTriggered:Array<{ingredientId:string;name:string;unit:string;newQty:number;threshold:number}>;
   }>(await requireSupabaseDb().rpc('rpc_transition_station_ticket',{
@@ -148,6 +150,7 @@ export async function transitionStationTicket(
     p_actor_user_id:actor.userId,p_actor_member_id:actor.memberId,
     p_expected_status:current,p_next_status:next,
   }),'transitionStationTicket');
+  if (result.order.status === next) await notifyOrderCustomer(result.order);
   for(const low of result.lowStockTriggered ?? []){
     try{
       await createOrTouchAlert({

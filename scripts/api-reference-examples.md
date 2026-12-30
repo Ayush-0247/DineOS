@@ -22,12 +22,24 @@ A successful creation returns 201 with an order object, for example
 { "order": { "id": "00000000-0000-4000-8000-000000000002", "status": "PLACED" } }
 ```
 
-### Kitchen queue and floor overview
-
-`GET /api/kitchen/orders?view=active` returns a queue. An empty response can look like
+Outside the restaurant's opening hours a new order returns 409 and nothing is created. Repeating a completed submission with its original idempotency key still returns that order with 200.
 
 ```json
-{ "tickets": [], "stockAlerts": [], "overdueThresholdMinutes": 15 }
+{ "error": "The restaurant is currently closed. New orders can only be placed during opening hours." }
+```
+
+`restaurant.isOpen` in `GET /api/customer/menu` and `dining.restaurant.isOpen` in `GET /api/customer/context` report the same state. `canOrder` only says whether the diner has an active table session.
+
+### Kitchen queue and floor overview
+
+`GET /api/kitchen/orders?view=active` reads up to 100 orders by creation time, oldest first. History reads up to 60 by update time, newest first. Both break ties by ascending order ID.
+
+Pass `nextCursor` as the URL-encoded `cursor` on the next request with the same view and filters. Stop at `null`. A page can have no tickets after station permissions and filters apply. The board skips empty pages, starts over when filters change and rebuilds loaded pages on refresh so new or moved orders can appear. A malformed cursor or a cursor from the other view returns 400.
+
+An empty queue can look like
+
+```json
+{ "tickets": [], "nextCursor": null, "stockAlerts": [], "overdueThresholdMinutes": 15 }
 ```
 
 `GET /api/staff/floor` returns tables, orders and alerts. An empty overview can look like

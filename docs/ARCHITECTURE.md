@@ -91,7 +91,7 @@ hand-rolling checks in a handler.
 
 `alerts`, `analytics`, `audit`, `auth`, `feedback`, `games`, `inventory`, `menu`,
 `notifications`, `orders`, `payments`, `receipts`, `restaurants`, `staff`,
-`tables`.
+`support`, `tables`.
 
 The `audit` domain is the owner-facing read model over `staff_audit_logs`: it
 scopes every query to the active restaurant, filters/paginates server-side and
@@ -137,6 +137,22 @@ README for the exact setup steps):
 5. `00014_atomic_pin_login_failure.sql` — adds `rpc_record_pin_login_failure()`,
    which records failed staff PIN attempts and the lockout atomically, and
    makes successful PIN completion re-check the lockout under a row lock.
+6. `00029_atomic_alert_assignment.sql` — adds `rpc_assign_alert()`, which
+   updates `alerts.assigned_to` and inserts the `ALERT_ASSIGNED` audit record
+   atomically under a row lock.
+7. `00030_order_support_requests.sql` — adds customer order issue reports and
+   their history. See [Order support requests](./ORDER_SUPPORT_REQUESTS.md).
+8. `00031_inventory_stocktakes.sql` — adds guided stock counts and variance
+   posting. See [Inventory stocktakes](./INVENTORY_STOCKTAKES.md).
+9. `00032_menu_image_lifecycle.sql` — tracks uploaded menu images and their
+   cleanup. See [Menu images](./MENU_IMAGES.md).
+10. `00034_razorpay_checkout_reservations.sql` — reserves Razorpay checkout
+    balances atomically, reuses live attempts, expires abandoned checkouts,
+    and records superseded captures for reconciliation or refund. Depends
+    only on `00002` and `00006`. Version re-audited 2026-12-30 against
+    `main` (through `00032`) and every open PR (`00033` claimed by #171);
+    not final until the maintainer confirms the shared/production
+    deployment history in issue #85.
 
 `supabase/seed.sql` (or `npm run db:seed`) loads the demo restaurant.
 
@@ -176,6 +192,26 @@ Boundaries to respect:
   (e.g. only `OWNER` gets `SETTINGS_MANAGE`; `KITCHEN` gets order viewing and
   kitchen updates but no payment permissions). Check permissions through this
   module instead of comparing role strings inline.
+
+## Opening hours
+
+`placeCustomerOrder()` accepts a new order only while the restaurant is open,
+and otherwise returns 409 without creating anything. `isRestaurantOpen()` in
+`src/services/restaurants/opening-hours.ts` decides this from `opening_hours`
+and the restaurant's IANA `timezone`, never the server or browser timezone:
+
+- Each day is `HH:MM-HH:MM`. Opening time is inclusive, closing time exclusive.
+  A closing time earlier than the opening time runs into the next day.
+- A day that is missing, malformed or has equal times is closed, and so is a
+  restaurant with an invalid timezone. A window is always shorter than 24 hours.
+- Reservations apply the same rules in SQL (`floor_within_hours`).
+  `tests/integration/opening-hours.test.ts` checks that both agree, including
+  around clock changes, so change them together.
+
+The check runs after the idempotency lookup, so a retry of an order placed before
+closing returns that order. Existing orders are not touched at closing time.
+The customer menu and cart show a notice from `restaurant.isOpen`; this is
+information only, and the server check decides.
 
 ## Payments and webhooks
 
@@ -217,7 +253,9 @@ Razorpay with the refund id as the idempotency key, and count as refunded only
 once Razorpay reports them processed. Unknown outcomes (timeouts, 5xx) stay
 pending. The admin retry looks the refund up and, if Razorpay does not list it,
 resends the identical request with the same key. The key does not cover refunds
-made in the Razorpay dashboard, so do not refund there while one is pending. A
+made in the Razorpay dashboard, so do not refund there while one is pending. The
+lookup reads up to 2,000 refunds per payment within 15 seconds; if it cannot
+reach the end of the list, the refund stays pending and nothing is resent. A
 refund is marked failed only when Razorpay rejects it or reports it failed. The
 `refund.created`, `refund.processed` and `refund.failed` webhooks, which the
 Razorpay webhook must subscribe to, resolve pending refunds too.
@@ -244,6 +282,12 @@ restaurant filter), debounces bursts, and keeps a polling fallback for when the 
 (connection mode is reported as `LIVE`, `RECONNECTING` or `POLLING`), so the
 kitchen and floor views keep updating on flaky restaurant Wi-Fi. Reuse this hook instead
 of opening ad-hoc channels in components.
+
+The kitchen board adds a freshness check on top (`src/hooks/useKitchenQueue.ts`, rules in
+`src/components/kitchen/kds-connection.ts`). Its queue counts as current only after a refresh that
+was requested since the last interruption, and for at most 45 seconds. Otherwise the loaded tickets
+stay on screen marked as possibly out of date, status changes are paused, and refreshes retry with
+backoff up to every 30 seconds.
 
 ## Tests
 

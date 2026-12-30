@@ -11,6 +11,7 @@ import {
   User,
   Utensils,
 } from 'lucide-react';
+import { OrderNotifications } from './OrderNotifications';
 import { useCart } from '@/contexts/CartContext';
 import { useLocale } from '@/contexts/LocaleContext';
 import type { LanguageConfig, Locale } from '@/lib/i18n/locales';
@@ -35,6 +36,7 @@ export interface CustomerContextPayload {
       phone: string;
       currency: string;
       languageConfig?: LanguageConfig;
+      isOpen: boolean;
       taxConfig: {
         taxRatePercent: number;
         serviceChargePercent: number;
@@ -250,6 +252,8 @@ export function CustomerShell({ children }: { children: React.ReactNode }) {
           )}
         </div>
       </header>
+
+      {ctx?.user && <OrderNotifications userId={ctx.user.id} />}
 
       <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6">{children}</main>
 

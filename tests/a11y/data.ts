@@ -4,8 +4,10 @@ import type { KitchenProjectedTicket } from '@/services/orders/logic';
 /** The time every screen is shown at. */
 export const NOW = '2026-01-01T10:10:00.000Z';
 const EARLIER = '2026-01-01T10:00:00.000Z';
+const RESTAURANT_ID = 'test-restaurant';
 
 const menuItem = {
+  restaurantId: RESTAURANT_ID,
   categoryId: 'mains',
   description: 'Rice with vegetables and spices',
   pricePaise: 24900,
@@ -19,7 +21,7 @@ const menuItem = {
   customizations: [],
 };
 const option = { priceDeltaPaise: 0, maxSelections: 1, isAvailable: true };
-const categories = [{ id: 'mains', name: 'Mains', description: null }];
+const categories = [{ id: 'mains', restaurantId: RESTAURANT_ID, name: 'Mains', description: null }];
 const items = [
   { ...menuItem, id: 'biryani', name: 'Test Biryani' },
   {
@@ -42,12 +44,13 @@ const context: CustomerContextPayload = {
   user: null,
   dining: {
     restaurant: {
-      id: 'test-restaurant',
+      id: RESTAURANT_ID,
       slug: 'test-restaurant',
       name: 'Test Restaurant',
       address: '1 Test Street',
       phone: '+910000000000',
       currency: 'INR',
+      isOpen: true,
       taxConfig: { taxRatePercent: 5, serviceChargePercent: 0 },
       paymentConfig: { allowCash: true, allowOnline: true },
       orderingPreferences: { allowGuestOrders: true, enableGames: true },
@@ -97,6 +100,34 @@ const alerts = [
 ];
 const table = { tableNumber: 'T2', section: 'Patio', capacity: 4, isActive: true, activeSession: null };
 
+const supportUpdates = [
+  { id: 'e1', kind: 'CREATED', message: null, createdAt: EARLIER },
+  { id: 'e2', kind: 'RESPONDED', message: 'Your naan is on the way.', createdAt: EARLIER },
+];
+const supportRequest = {
+  id: 'support-1', category: 'MISSING_ITEM', description: 'The naan is missing.', status: 'IN_PROGRESS', createdAt: EARLIER,
+};
+
+const stocktakeSummary = {
+  id: 'stocktake-1', status: 'DRAFT', notes: 'Cold room only', createdAt: EARLIER, startedByName: 'Test Owner',
+};
+const stocktakeLine = {
+  id: 'line-1', ingredientId: 'rice', ingredientName: 'Basmati rice', unit: 'kg', snapshotQuantity: 10, expectedQuantity: 8,
+  countedQuantity: 5, varianceQuantity: -3, varianceCostPaise: -36000, isMaterial: true, movedSinceCount: -1,
+  note: 'Damp bag', countedByName: 'Test Owner', countedAt: EARLIER, version: 2,
+};
+export const stocktake = {
+  ...stocktakeSummary, version: 4, submittedAt: null, submittedByName: null, postedAt: null, postedByName: null,
+  cancelledAt: null, cancelledByName: null,
+  lines: [
+    stocktakeLine,
+    { ...stocktakeLine, id: 'line-2', ingredientName: 'Sunflower oil', unit: 'l', snapshotQuantity: 8, varianceQuantity: 0.5,
+      countedQuantity: 8.5, varianceCostPaise: 9000, isMaterial: false, movedSinceCount: 0, note: null },
+    { ...stocktakeLine, id: 'line-3', ingredientName: 'Paneer', expectedQuantity: 10, countedQuantity: null, varianceQuantity: null,
+      varianceCostPaise: null, isMaterial: false, movedSinceCount: null, note: null, countedByName: null, countedAt: null },
+  ],
+};
+
 /** Responses for the API calls the screens make. Any call missing here fails the test. */
 export const api: Record<string, unknown> = {
   '/api/customer/context': context,
@@ -107,6 +138,43 @@ export const api: Record<string, unknown> = {
     canOrder: true,
     categories,
     items,
+  },
+  '/api/customer/orders/order-2': {
+    order: {
+      ...order(2, 'SERVED', 'SUCCESS'),
+      restaurantName: 'Test Restaurant',
+      subtotalPaise: 24900,
+      taxAmountPaise: 1245,
+      serviceChargePaise: 0,
+      discountAmountPaise: 0,
+      specialInstructions: null,
+      updatedAt: EARLIER,
+      items: [{
+        id: 'item-2', itemNameSnapshot: 'Test Biryani', quantity: 1, unitPriceSnapshotPaise: 24900,
+        customizationSnapshot: [], specialInstructions: null, totalPricePaise: 24900,
+      }],
+      history: [{ id: 'h1', previousStatus: 'READY', newStatus: 'SERVED', notes: null, changedAt: EARLIER }],
+    },
+  },
+  '/api/customer/orders/order-2/support-requests': {
+    requests: [{ ...supportRequest, updates: supportUpdates }],
+    reportableCategories: ['INCORRECT_ITEM', 'DELAY', 'PAYMENT', 'OTHER'],
+  },
+  '/api/admin/inventory/stocktakes': { stocktakes: [stocktakeSummary] },
+  '/api/admin/inventory/stocktakes/stocktake-1': { stocktake },
+  '/api/staff/support-requests': {
+    requests: [{
+      ...supportRequest,
+      version: 2,
+      resolvedAt: null,
+      assignedTo: null,
+      assignedToName: null,
+      order: { orderNumber: 2, status: 'SERVED', paymentStatus: 'SUCCESS', tableNumber: 'T1' },
+      events: supportUpdates.map((e, i) => ({ ...e, isPublic: true, actorName: i ? 'Test Staff' : 'Customer' })),
+    }],
+    currentUserId: 'test-user',
+    canAssignOthers: true,
+    assignableStaff: [{ userId: 'test-user', fullName: 'Test Staff', role: 'WAITER' }],
   },
   '/api/kitchen/orders': {
     tickets: [ticket(1, 'PLACED', true), ticket(2, 'ACCEPTED'), ticket(3, 'PREPARING'), ticket(4, 'READY')],

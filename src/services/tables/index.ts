@@ -15,6 +15,7 @@ import {
   mapTableSession,
 } from '@/lib/supabase/mappers';
 import { createTableSchema, updateTableSchema } from '@/lib/validations/schemas';
+import { isRestaurantOpen } from '@/services/restaurants/opening-hours';
 import type {
   DbOrderRow,
   DbRestaurantRow,
@@ -536,6 +537,7 @@ export async function getValidatedDiningContext() {
       phone: restaurant.phone,
       currency: restaurant.currency,
       languageConfig: restaurant.languageConfig,
+      isOpen: isRestaurantOpen(restaurant.openingHours, restaurant.timezone),
       taxConfig: restaurant.taxConfig,
       paymentConfig: {
         allowCash: restaurant.paymentConfig.allowCash,

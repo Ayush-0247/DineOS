@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextResponse } from 'next/server';
 import {
   buildOrderActorKey,
@@ -11,6 +11,8 @@ import {
   serializeCanonicalOrderPayload,
 } from '@/services/orders/logic';
 import { hashToken } from '@/lib/security/crypto';
+import { RESTAURANT_CLOSED_MESSAGE } from '@/services/restaurants/opening-hours';
+import { buildRestaurant } from '../fixtures/factories';
 
 const RESTAURANT_A = '11111111-1111-4111-8111-111111111111';
 const RESTAURANT_B = '22222222-2222-4222-8222-222222222222';
@@ -70,6 +72,7 @@ function createFakeOrderDb() {
   let itemAvailable = true;
   let allowGuestOrders = true;
   let allowCash = true;
+  let openingHours: unknown = buildRestaurant().opening_hours; // 09:00-23:00 every day
   let rpcDelayMs = 0;
   let simulateTimeoutAfterCommit = false;
 
@@ -85,7 +88,7 @@ function createFakeOrderDb() {
     currency: 'INR',
     timezone: 'Asia/Kolkata',
     restaurant_type: 'DINE_IN',
-    opening_hours: {},
+    opening_hours: openingHours,
     tax_config: { taxRatePercent: 5, serviceChargePercent: 0, pricesIncludeTax: false },
     payment_config: { allowCash, allowOnline: true, upiId: null, razorpayKeyId: null },
     ordering_preferences: {
@@ -436,6 +439,9 @@ function createFakeOrderDb() {
     setAllowCash: (v: boolean) => {
       allowCash = v;
     },
+    setOpeningHours: (v: unknown) => {
+      openingHours = v;
+    },
     setRpcDelayMs: (ms: number) => {
       rpcDelayMs = ms;
     },
@@ -527,6 +533,8 @@ vi.mock('@/services/tables', () => ({
 
 describe('Customer Order Submission Idempotency (#53)', () => {
   beforeEach(() => {
+    // Noon in the restaurant's timezone, inside its opening hours.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T12:00:00+05:30') });
     mocks.fakeDb = createFakeOrderDb();
     mocks.createOrTouchAlert.mockClear();
     mocks.ensureReceiptForOrder.mockClear();
@@ -539,6 +547,10 @@ describe('Customer Order Submission Idempotency (#53)', () => {
       customerId: CUSTOMER_A,
       guestSessionId: null,
     });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   const baseDining = {
@@ -838,5 +850,75 @@ describe('Customer Order Submission Idempotency (#53)', () => {
     );
     expect(conflictHeaderRes.status).toBe(400);
     void NextResponse;
+  });
+
+  describe('outside opening hours (#116)', () => {
+    const closing = new Date('2026-12-22T23:00:00+05:30');
+    const order = (idempotencyKey?: string) => ({
+      items: [{ menuItemId: MENU_ITEM_1, quantity: 1, customizationIds: [] }],
+      paymentMethod: 'CASH' as const,
+      idempotencyKey,
+    });
+    const post = async (body: unknown) => {
+      const { POST } = await import('@/app/api/customer/orders/route');
+      return POST(
+        new Request('http://localhost/api/customer/orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+      );
+    };
+
+    it.each([undefined, 'ord-after-closing-1'])(
+      'rejects a new order from a session that is still active (key: %s)',
+      async (key) => {
+        vi.setSystemTime(closing);
+        const rpc = vi.spyOn(mocks.fakeDb!.db, 'rpc');
+        const res = await post(order(key));
+
+        expect(res.status).toBe(409);
+        expect(await res.json()).toEqual({ error: RESTAURANT_CLOSED_MESSAGE });
+        expect(rpc).not.toHaveBeenCalled();
+        expect(mocks.fakeDb!.orders).toHaveLength(0);
+        expect(mocks.fakeDb!.idemRows).toHaveLength(0);
+        expect(mocks.fakeDb!.paymentsCreated).toHaveLength(0);
+        expect(mocks.createOrTouchAlert).not.toHaveBeenCalled();
+      }
+    );
+
+    it('accepts an order in the last second and at the exact opening time', async () => {
+      vi.setSystemTime(closing.getTime() - 1000);
+      expect((await post(order('ord-last-second'))).status).toBe(201);
+      vi.setSystemTime(new Date('2026-12-23T08:59:59+05:30'));
+      expect((await post(order('ord-opening-time'))).status).toBe(409);
+      // The rejected key was never stored, so the same submission works once open.
+      vi.setSystemTime(new Date('2026-12-23T09:00:00+05:30'));
+      expect((await post(order('ord-opening-time'))).status).toBe(201);
+    });
+
+    it('replays an order placed before closing, unchanged, but rejects a second one', async () => {
+      const placed = await (await post(order('ord-before-closing'))).json();
+      const stored = structuredClone(mocks.fakeDb!.orders);
+      vi.setSystemTime(closing);
+
+      const replay = await post(order('ord-before-closing'));
+      expect(replay.status).toBe(200);
+      expect(await replay.json()).toMatchObject({ idempotentReplay: true, order: { id: placed.order.id } });
+
+      expect((await post(order('ord-second-order'))).status).toBe(409);
+      expect(mocks.fakeDb!.orders).toEqual(stored);
+    });
+
+    it.each([
+      ['no days', {}],
+      ['null', null],
+      ['a malformed day', { tue: 'always' }],
+      ['an empty day', { tue: '' }],
+    ])('does not treat %s as always open', async (_name, hours) => {
+      mocks.fakeDb!.setOpeningHours(hours);
+      expect((await post(order())).status).toBe(409);
+      expect(mocks.fakeDb!.orders).toHaveLength(0);
+    });
   });
 });

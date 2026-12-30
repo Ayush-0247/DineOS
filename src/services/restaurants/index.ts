@@ -5,6 +5,7 @@ import { DomainError } from '@/lib/errors';
 import { encryptSecret } from '@/lib/security/crypto';
 import { mapRestaurant } from '@/lib/supabase/mappers';
 import { restaurantSettingsSchema } from '@/lib/validations/schemas';
+import { isRestaurantOpen } from '@/services/restaurants/opening-hours';
 import type { DbRestaurantRow } from '@/types/database';
 
 export async function getRestaurantById(restaurantId: string) {
@@ -60,6 +61,7 @@ export async function getPublicRestaurantBySlug(slug: string) {
     languageConfig: restaurant.languageConfig,
     restaurantType: restaurant.restaurantType,
     openingHours: restaurant.openingHours,
+    isOpen: isRestaurantOpen(restaurant.openingHours, restaurant.timezone),
     taxConfig: restaurant.taxConfig,
     orderingPreferences: restaurant.orderingPreferences,
     isActive: restaurant.isActive,

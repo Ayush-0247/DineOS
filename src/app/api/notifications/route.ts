@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { resolveActorContext } from '@/lib/auth/session';
+import { getAuthenticatedUser, resolveActorContext } from '@/lib/auth/session';
 import { jsonError } from '@/lib/http/responses';
 import {
   listUserNotifications,
@@ -7,9 +7,15 @@ import {
   markNotificationRead,
 } from '@/services/notifications';
 
-export async function GET() {
+async function notificationActor(request: Request) {
+  if (new URL(request.url).searchParams.get('scope') !== 'customer') return resolveActorContext();
+  const user = await getAuthenticatedUser();
+  return user ? { userId: user.id, restaurantId: null } : null;
+}
+
+export async function GET(request: Request) {
   try {
-    const actor = await resolveActorContext();
+    const actor = await notificationActor(request);
     if (!actor) {
       return NextResponse.json({ notifications: [] });
     }
@@ -22,7 +28,7 @@ export async function GET() {
 
 export async function PATCH(request: Request) {
   try {
-    const actor = await resolveActorContext();
+    const actor = await notificationActor(request);
     if (!actor) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
