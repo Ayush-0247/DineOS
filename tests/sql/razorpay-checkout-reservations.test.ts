@@ -206,6 +206,40 @@ describe('Razorpay checkout reservations', () => {
     expect(refund.created).toBe(true);
   });
 
+  it('records an expired reservation capture exceptionally without another checkout', async () => {
+    const orderId = await pendingOrder();
+    const reservation = await checkout(orderId);
+    await attach(reservation.payment.id, 'order_expired_capture');
+    await rows(
+      db,
+      "UPDATE payments SET reservation_expires_at = NOW() - INTERVAL '1 second' WHERE id = $1",
+      [reservation.payment.id]
+    );
+
+    const outcome = await capture(db, {
+      id: reservation.payment.id,
+      orderId,
+      rzpOrderId: 'order_expired_capture',
+      rzpPaymentId: 'pay_expired_capture',
+    });
+
+    expect(outcome).toMatchObject({
+      exceptionalCapture: true,
+      payment: { status: 'FAILED', razorpay_payment_id: 'pay_expired_capture' },
+    });
+    expect(outcome.payment.exceptional_capture_at).not.toBeNull();
+    expect(
+      await one(db, 'SELECT payment_status FROM orders WHERE id = $1', [orderId])
+    ).toEqual({ payment_status: 'PENDING' });
+    expect(
+      await one(
+        db,
+        "SELECT COALESCE(SUM(amount_paise), 0)::int AS total FROM payments WHERE order_id = $1 AND status = 'SUCCESS'",
+        [orderId]
+      )
+    ).toEqual({ total: 0 });
+  });
+
   it('does not promote a FAILED attempt even when balance remains', async () => {
     const orderId = await pendingOrder();
     const payment = await fx.payment({ orderId, status: 'FAILED', linked: false });

@@ -534,7 +534,13 @@ BEGIN
   FROM public.payments
   WHERE order_id = v_order.id AND status = 'SUCCESS';
 
+  -- Expiry is enforced here, not only by the sweep in
+  -- rpc_reserve_razorpay_checkout(): a delayed verification or webhook can
+  -- arrive after the reservation expires but before any new checkout
+  -- request, and that capture must be exceptional, never a normal success.
   v_fits := v_payment.status = 'PENDING'
+    AND COALESCE(v_payment.reservation_expires_at,
+                 v_payment.created_at + INTERVAL '30 minutes') > NOW()
     AND v_order.status <> 'CANCELLED'
     AND v_success_total + v_payment.amount_paise <= v_order.total_amount_paise;
 
