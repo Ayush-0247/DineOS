@@ -316,8 +316,8 @@ describe('00037_table_availability (PGlite)', () => {
     const booking = await one(
       db,
       `INSERT INTO public.floor_bookings
-         (restaurant_id, table_id, kind, guest_name, guest_phone, party_size, reservation_time, status)
-       VALUES ($1, $2, 'RESERVATION', 'Guest B', '9999999998', 2, now() + interval '1 day', 'CANCELLED')
+         (restaurant_id, kind, status, guest_name, party_size, table_id, starts_at, duration_minutes)
+        VALUES ($1, 'RESERVATION', 'CANCELLED', 'Guest B', 2, $2, now() + interval '1 day', 60)
        RETURNING id, status`,
       [tenantB.restaurantId, tenantB.tableId]
     );
