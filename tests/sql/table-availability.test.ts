@@ -29,9 +29,9 @@ const MIGRATIONS = [
   '00008_reservations_waitlist.sql',
   '00015_staff_audit_logs_owner_read.sql',
   '00034_table_qr_lifecycle.sql',
-  '00035_table_availability.sql',
+  '00037_table_availability.sql',
   // Re-run to verify migration idempotency.
-  '00035_table_availability.sql',
+  '00037_table_availability.sql',
 ];
 
 interface TenantSeed {
@@ -137,7 +137,7 @@ function setAvailability(
   ]);
 }
 
-describe('00035_table_availability (PGlite)', () => {
+describe('00037_table_availability (PGlite)', () => {
   it('defaults existing tables to in service', async () => {
     const table = await one(
       db,
@@ -252,5 +252,28 @@ describe('00035_table_availability (PGlite)', () => {
     );
     expect(sessions).toHaveLength(1);
     expect(sessions[0].status).toBe('ACTIVE');
+  });
+
+  it('blocks activating an existing session by changing only its status', async () => {
+    await setAvailability(tenantB, 'OUT_OF_SERVICE', 'Deep cleaning');
+
+    const session = await one(
+      db,
+      `INSERT INTO public.table_sessions (restaurant_id, table_id, status)
+       VALUES ($1, $2, 'CLOSED') RETURNING id, status`,
+      [tenantB.restaurantId, tenantB.tableId]
+    );
+    expect(session.status).toBe('CLOSED');
+
+    await expect(
+      rows(db, `UPDATE public.table_sessions SET status = 'ACTIVE' WHERE id = $1`, [session.id])
+    ).rejects.toThrow(/temporarily out of service/);
+
+    const after = await one(db, 'SELECT status FROM public.table_sessions WHERE id = $1', [
+      session.id,
+    ]);
+    expect(after.status).toBe('CLOSED');
+
+    await setAvailability(tenantB, 'IN_SERVICE', null);
   });
 });
