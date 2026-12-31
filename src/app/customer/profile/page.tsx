@@ -36,7 +36,7 @@ export default function CustomerProfilePage() {
     }>;
     activeRequest: {
       id: string;
-      status: 'PENDING' | 'CANCELLED' | 'PROCESSING' | 'COMPLETED';
+      status: 'PENDING' | 'CANCELLED' | 'PROCESSING' | 'COMPLETED' | 'FAILED';
       requestedAt: string;
       gracePeriodEndsAt: string;
     } | null;
@@ -291,18 +291,30 @@ export default function CustomerProfilePage() {
               </Button>
             </div>
           ) : (
-            <form onSubmit={handleRequestDeletion} className="space-y-3">
-              <Input
-                label='Type "DELETE MY ACCOUNT" to confirm'
-                value={deleteConfirm}
-                onChange={(e) => setDeleteConfirm(e.target.value)}
-                placeholder="DELETE MY ACCOUNT"
-              />
-              <Button type="submit" variant="outline" loading={deletionBusy}>
-                <Trash2 className="h-4 w-4 text-red-700" strokeWidth={1.75} />
-                Request account deletion
-              </Button>
-            </form>
+            <>
+              {deletionStatus?.activeRequest?.status === 'FAILED' && (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800"
+                >
+                  Your previous deletion request could not be completed after several attempts
+                  and needs review. You can submit a new request below, or contact support if
+                  this keeps happening.
+                </p>
+              )}
+              <form onSubmit={handleRequestDeletion} className="space-y-3">
+                <Input
+                  label='Type "DELETE MY ACCOUNT" to confirm'
+                  value={deleteConfirm}
+                  onChange={(e) => setDeleteConfirm(e.target.value)}
+                  placeholder="DELETE MY ACCOUNT"
+                />
+                <Button type="submit" variant="outline" loading={deletionBusy}>
+                  <Trash2 className="h-4 w-4 text-red-700" strokeWidth={1.75} />
+                  Request account deletion
+                </Button>
+              </form>
+            </>
           )}
         </Card>
       )}

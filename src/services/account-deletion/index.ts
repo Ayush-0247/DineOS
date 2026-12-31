@@ -7,6 +7,7 @@ import {
   computeGracePeriodEnd,
   CUSTOMER_DATA_RETENTION_POLICY,
   isConfirmationValid,
+  isGracePeriodActive,
   isRecentAuthentication,
   MAX_DELETION_ATTEMPTS,
   resolveGracePeriodDays,
@@ -24,6 +25,7 @@ export interface AccountDeletionRequestRecord {
   reauthenticated_at: string | null;
   cancelled_at: string | null;
   completed_at: string | null;
+  failed_at: string | null;
   attempts: number;
   last_error: string | null;
 }
@@ -38,6 +40,7 @@ export interface AccountDeletionStatusResponse {
     gracePeriodEndsAt: string;
     cancelledAt: string | null;
     completedAt: string | null;
+    failedAt: string | null;
   } | null;
 }
 
@@ -59,6 +62,7 @@ function toPublicRequest(row: AccountDeletionRequestRecord | null): AccountDelet
     gracePeriodEndsAt: row.grace_period_ends_at,
     cancelledAt: row.cancelled_at,
     completedAt: row.completed_at,
+    failedAt: row.failed_at ?? null,
   };
 }
 
@@ -66,7 +70,7 @@ export async function getAccountDeletionStatus(userId: string): Promise<AccountD
   const db = requireSupabaseDb();
   const { data, error } = await db
     .from('account_deletion_requests')
-    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, attempts, last_error')
+    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, failed_at, attempts, last_error')
     .eq('user_id', userId)
     .order('created_at', { ascending: false })
     .limit(1)
@@ -114,7 +118,7 @@ export async function requestAccountDeletion(
   // Idempotency: return existing PENDING/PROCESSING request without creating duplicates
   const { data: existing, error: lookupError } = await db
     .from('account_deletion_requests')
-    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, attempts, last_error')
+    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, failed_at, attempts, last_error')
     .eq('user_id', user.id)
     .in('status', ['PENDING', 'PROCESSING'])
     .limit(1)
@@ -153,7 +157,7 @@ export async function requestAccountDeletion(
       },
       updated_at: requestedAtIso,
     })
-    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, attempts, last_error')
+    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, failed_at, attempts, last_error')
     .single<AccountDeletionRequestRecord>();
 
   if (insertError || !inserted) {
@@ -174,7 +178,7 @@ export async function cancelAccountDeletion(
   const db = requireSupabaseDb();
   const { data: existing, error: lookupError } = await db
     .from('account_deletion_requests')
-    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, attempts, last_error')
+    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, failed_at, attempts, last_error')
     .eq('user_id', userId)
     .eq('status', 'PENDING')
     .limit(1)
@@ -188,7 +192,21 @@ export async function cancelAccountDeletion(
     throw new AccountDeletionError('No pending account deletion request found to cancel.', 404);
   }
 
+  // Grace-period deadline enforcement: once grace_period_ends_at has
+  // elapsed the request is due for processing and can no longer be
+  // cancelled, even if the worker has not claimed it yet.
+  if (!isGracePeriodActive(existing.grace_period_ends_at, now)) {
+    throw new AccountDeletionError(
+      'The grace period for this account deletion request has expired, so it can no longer be cancelled.',
+      409
+    );
+  }
+
   const nowIso = now.toISOString();
+  // The deadline is also enforced atomically in the update itself
+  // (grace_period_ends_at > now), so a cancellation that races the
+  // deadline or the worker claim matches zero rows instead of
+  // cancelling a request that is already due.
   const { data: updated, error: updateError } = await db
     .from('account_deletion_requests')
     .update({
@@ -199,11 +217,19 @@ export async function cancelAccountDeletion(
     .eq('id', existing.id)
     .eq('user_id', userId)
     .eq('status', 'PENDING')
-    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, attempts, last_error')
-    .single<AccountDeletionRequestRecord>();
+    .gt('grace_period_ends_at', nowIso)
+    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, failed_at, attempts, last_error')
+    .maybeSingle<AccountDeletionRequestRecord>();
 
-  if (updateError || !updated) {
+  if (updateError) {
     throw new AccountDeletionError('Failed to cancel pending deletion request.', 500);
+  }
+
+  if (!updated) {
+    throw new AccountDeletionError(
+      'The grace period for this account deletion request has expired, so it can no longer be cancelled.',
+      409
+    );
   }
 
   return {
@@ -218,7 +244,16 @@ export interface ProcessDeletionsSummary {
   completed: number;
   failed: number;
   skipped: number;
+  // Requests moved to the terminal FAILED state in this run because their
+  // attempts were exhausted (including stale exhausted rows swept below).
+  exhausted: number;
 }
+
+// A PROCESSING request that has used all attempts and has not been touched
+// for this long is no longer being worked on (its final failure update was
+// lost, e.g. the database was briefly unavailable), so it is safe to move
+// it to the terminal FAILED state instead of leaving it PROCESSING forever.
+const EXHAUSTED_SWEEP_STALE_MS = 60 * 60 * 1000;
 
 export async function processDueAccountDeletions(
   now: Date = new Date(),
@@ -231,11 +266,38 @@ export async function processDueAccountDeletions(
     completed: 0,
     failed: 0,
     skipped: 0,
+    exhausted: 0,
   };
+
+  // Terminal-state sweep: requests that exhausted their attempts but are
+  // still PROCESSING (their final failure transition never landed) move to
+  // FAILED once they are stale, so no request is left PROCESSING
+  // indefinitely. The staleness guard keeps this from touching a worker
+  // that is still running its final attempt.
+  const staleBeforeIso = new Date(now.getTime() - EXHAUSTED_SWEEP_STALE_MS).toISOString();
+  const { data: swept, error: sweepError } = await db
+    .from('account_deletion_requests')
+    // last_error is intentionally left untouched so the original sanitized
+    // failure cause is preserved for operator review.
+    .update({
+      status: 'FAILED',
+      failed_at: nowIso,
+      updated_at: nowIso,
+    })
+    .eq('status', 'PROCESSING')
+    .gte('attempts', MAX_DELETION_ATTEMPTS)
+    .lt('updated_at', staleBeforeIso)
+    .select('id')
+    .returns<Array<{ id: string }>>();
+
+  if (sweepError) {
+    throw new AccountDeletionError('Failed to finalize exhausted account deletion requests.', 500);
+  }
+  summary.exhausted += swept?.length ?? 0;
 
   const { data: dueRequests, error: fetchError } = await db
     .from('account_deletion_requests')
-    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, attempts, last_error')
+    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, failed_at, attempts, last_error')
     .in('status', ['PENDING', 'PROCESSING'])
     .lte('grace_period_ends_at', nowIso)
     .lt('attempts', MAX_DELETION_ATTEMPTS)
@@ -248,7 +310,7 @@ export async function processDueAccountDeletions(
   }
 
   for (const req of dueRequests ?? []) {
-    if (req.status === 'COMPLETED' || req.status === 'CANCELLED') {
+    if (req.status === 'COMPLETED' || req.status === 'CANCELLED' || req.status === 'FAILED') {
       summary.skipped += 1;
       continue;
     }
@@ -331,7 +393,6 @@ export async function processDueAccountDeletions(
               uid: string,
               attrs: Record<string, unknown>
             ) => Promise<{ error: { message?: string } | null }>;
-            signOut?: (jwtOrUid: string, scope?: string) => Promise<{ error: { message?: string } | null }>;
           };
         };
       }).auth?.admin;
@@ -353,8 +414,22 @@ export async function processDueAccountDeletions(
         throw new Error(authUpdateRes.error.message || 'Failed to disable Supabase Auth user.');
       }
 
-      if (typeof adminAuth.signOut === 'function') {
-        await adminAuth.signOut(req.user_id, 'global').catch(() => undefined);
+      // Revoke every existing session. auth.admin.signOut() cannot do this
+      // from the worker: it requires the user's own JWT, which the worker
+      // does not have, and a ban alone does not revoke existing sessions.
+      // Instead the service-role-only RPC deletes the user's auth.sessions
+      // rows (refresh tokens cascade from sessions), so no session can be
+      // refreshed into a new access token. A failure here fails the whole
+      // attempt for retry rather than being silently ignored. Note an
+      // already-issued access JWT cannot be revoked and stays valid until
+      // it expires; see docs/CUSTOMER_DATA_DELETION.md.
+      const revokeRes = await db.rpc('rpc_revoke_user_auth_sessions', {
+        p_user_id: req.user_id,
+      });
+      if (revokeRes.error) {
+        throw new Error(
+          revokeRes.error.message || 'Failed to revoke Supabase Auth sessions for deleted user.'
+        );
       }
 
       // 6. Record a non-PII audit event in staff_audit_logs (the project's
@@ -400,17 +475,35 @@ export async function processDueAccountDeletions(
 
       summary.completed += 1;
     } catch (err) {
+      const failedAtIso = new Date().toISOString();
+      const exhausted = nextAttempts >= MAX_DELETION_ATTEMPTS;
+      // On the final attempt the request moves to the terminal FAILED
+      // state (with failed_at and the sanitized error retained for
+      // operator review/requeue) instead of staying PROCESSING forever.
+      // Earlier attempts stay PROCESSING so the next cron run retries.
       await db
         .from('account_deletion_requests')
-        .update({
-          last_error: sanitizeDeletionError(err),
-          updated_at: new Date().toISOString(),
-        })
+        .update(
+          exhausted
+            ? {
+                status: 'FAILED',
+                failed_at: failedAtIso,
+                last_error: sanitizeDeletionError(err),
+                updated_at: failedAtIso,
+              }
+            : {
+                last_error: sanitizeDeletionError(err),
+                updated_at: failedAtIso,
+              }
+        )
         .eq('id', req.id)
         .eq('user_id', req.user_id)
         .eq('status', 'PROCESSING')
         .eq('attempts', nextAttempts);
       summary.failed += 1;
+      if (exhausted) {
+        summary.exhausted += 1;
+      }
     }
   }
 

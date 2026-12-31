@@ -160,6 +160,7 @@ describe('GET /api/cron/account-deletions (#155)', () => {
       completed: 1,
       failed: 0,
       skipped: 0,
+      exhausted: 0,
     });
     const ok = await CRON_GET(
       new Request('http://localhost/api/cron/account-deletions', {
@@ -167,6 +168,6 @@ describe('GET /api/cron/account-deletions (#155)', () => {
       })
     );
     expect(ok.status).toBe(200);
-    expect(await ok.json()).toEqual({ processed: 1, completed: 1, failed: 0, skipped: 0 });
+    expect(await ok.json()).toEqual({ processed: 1, completed: 1, failed: 0, skipped: 0, exhausted: 0 });
   });
 });

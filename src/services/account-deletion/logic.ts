@@ -5,7 +5,16 @@ export const MAX_GRACE_PERIOD_DAYS = 90;
 export const DEFAULT_REAUTH_WINDOW_MINUTES = 15;
 export const MAX_DELETION_ATTEMPTS = 5;
 
-export type DeletionRequestStatus = 'PENDING' | 'CANCELLED' | 'PROCESSING' | 'COMPLETED';
+// FAILED is the terminal state for a request whose worker attempts are
+// exhausted (MAX_DELETION_ATTEMPTS). It is not an active status, so it does
+// not block a fresh deletion request, and an operator can requeue it after
+// fixing the underlying cause (see docs/CUSTOMER_DATA_DELETION.md).
+export type DeletionRequestStatus =
+  | 'PENDING'
+  | 'CANCELLED'
+  | 'PROCESSING'
+  | 'COMPLETED'
+  | 'FAILED';
 
 export interface RetentionPolicyCategory {
   category: string;
@@ -58,6 +67,21 @@ export function resolveGracePeriodDays(raw: string | undefined = process.env.ACC
 export function computeGracePeriodEnd(requestedAt: Date, graceDays = resolveGracePeriodDays()): string {
   const ms = graceDays * 24 * 60 * 60 * 1000;
   return new Date(requestedAt.getTime() + ms).toISOString();
+}
+
+// Cancellation is only allowed strictly before the grace-period deadline.
+// At or after grace_period_ends_at the request is due for processing (the
+// worker claims rows with grace_period_ends_at <= now), so cancelling then
+// must be rejected rather than racing the worker.
+export function isGracePeriodActive(
+  gracePeriodEndsAt: string | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!gracePeriodEndsAt) {
+    return false;
+  }
+  const endsMs = Date.parse(gracePeriodEndsAt);
+  return Number.isFinite(endsMs) && endsMs > now.getTime();
 }
 
 export function isConfirmationValid(phrase: string | undefined | null): boolean {

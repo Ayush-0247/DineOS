@@ -5,6 +5,7 @@ import {
   computeGracePeriodEnd,
   CUSTOMER_DATA_RETENTION_POLICY,
   isConfirmationValid,
+  isGracePeriodActive,
   isRecentAuthentication,
   resolveGracePeriodDays,
   sanitizeDeletionError,
@@ -31,10 +32,31 @@ beforeEach(() => {
 
 // Chainable, thenable Supabase query-builder mock: any number of .eq() calls,
 // optionally ending in .select().maybeSingle(), or awaited directly.
-function eqChain(result: { data?: unknown; error: unknown }) {
+function eqChain(
+  result: { data?: unknown; error: unknown },
+  calls?: Array<[string, string, unknown]>
+) {
   const chain: Record<string, unknown> = {
-    eq: () => chain,
-    select: () => ({ maybeSingle: async () => result }),
+    eq: (col: string, val: unknown) => {
+      calls?.push(['eq', col, val]);
+      return chain;
+    },
+    gt: (col: string, val: unknown) => {
+      calls?.push(['gt', col, val]);
+      return chain;
+    },
+    gte: (col: string, val: unknown) => {
+      calls?.push(['gte', col, val]);
+      return chain;
+    },
+    lt: (col: string, val: unknown) => {
+      calls?.push(['lt', col, val]);
+      return chain;
+    },
+    select: () => chain,
+    maybeSingle: async () => result,
+    single: async () => result,
+    returns: async () => result,
     then: (resolve: (v: unknown) => void) => resolve(result),
   };
   return chain;
@@ -71,6 +93,10 @@ function workerDb(options: {
   auditError?: { code: string; message: string } | null;
   // Shared counter: fail this many COMPLETED updates before succeeding.
   completionFailures?: { remaining: number };
+  rpcCalls?: Array<{ fn: string; args: unknown }>;
+  rpcError?: { message: string } | null;
+  sweptRows?: unknown[];
+  filterCalls?: Array<[string, string, unknown]>;
 }) {
   const claimData = options.claimData === undefined ? { id: 'req-due' } : options.claimData;
   return {
@@ -80,8 +106,11 @@ function workerDb(options: {
           options.authUpdates?.push({ uid, attrs });
           return { error: options.authError ?? null };
         },
-        signOut: async () => ({ error: null }),
       },
+    },
+    rpc: async (fn: string, args: unknown) => {
+      options.rpcCalls?.push({ fn, args });
+      return { data: options.rpcError ? null : 1, error: options.rpcError ?? null };
     },
     from: (table: string) => {
       if (table === 'account_deletion_requests') {
@@ -114,7 +143,16 @@ function workerDb(options: {
               });
             }
             const isClaim = payload.status === 'PROCESSING';
-            return eqChain({ data: isClaim ? claimData : { id: 'req-due' }, error: null });
+            // Sweep update carries no last_error (preserves the original
+            // failure cause); the final-attempt FAILED update does.
+            const isSweep = payload.status === 'FAILED' && payload.last_error === undefined;
+            return eqChain(
+              {
+                data: isSweep ? (options.sweptRows ?? []) : isClaim ? claimData : { id: 'req-due' },
+                error: null,
+              },
+              options.filterCalls
+            );
           },
         };
       }
@@ -173,6 +211,13 @@ describe('account deletion logic (#155)', () => {
     expect(isRecentAuthentication('2026-12-29T23:50:00.000Z', base, 15)).toBe(true);
     expect(isRecentAuthentication('2026-12-29T23:30:00.000Z', base, 15)).toBe(false);
     expect(isRecentAuthentication(null, base, 15)).toBe(false);
+
+    // Cancellation deadline: strictly before grace_period_ends_at only.
+    expect(isGracePeriodActive('2026-12-30T00:00:01.000Z', base)).toBe(true);
+    expect(isGracePeriodActive('2026-12-30T00:00:00.000Z', base)).toBe(false);
+    expect(isGracePeriodActive('2026-12-29T23:59:59.000Z', base)).toBe(false);
+    expect(isGracePeriodActive(null, base)).toBe(false);
+    expect(isGracePeriodActive('not-a-date', base)).toBe(false);
   });
 
   it('scrubs email and phone PII from error messages and builds redacted placeholders', () => {
@@ -260,69 +305,141 @@ describe('account deletion service workflow (#155)', () => {
   });
 
   it('cancels a pending deletion request only for the owning user', async () => {
-    const eqCalls: Array<[string, unknown]> = [];
+    const filterCalls: Array<[string, string, unknown]> = [];
+    const pendingRow = {
+      id: 'req-1',
+      user_id: 'cust-1',
+      status: 'PENDING',
+      requested_at: '2026-12-29T00:00:00.000Z',
+      grace_period_ends_at: '2027-01-12T00:00:00.000Z',
+      reauthenticated_at: '2026-12-29T00:00:00.000Z',
+      cancelled_at: null,
+      completed_at: null,
+      failed_at: null,
+      attempts: 0,
+      last_error: null,
+    };
     mocks.requireSupabaseDb.mockReturnValue({
       from: () => ({
         select: () => ({
           eq: (col: string, val: unknown) => {
-            eqCalls.push([col, val]);
+            filterCalls.push(['eq', col, val]);
             return {
               eq: (col2: string, val2: unknown) => {
-                eqCalls.push([col2, val2]);
+                filterCalls.push(['eq', col2, val2]);
                 return {
                   limit: () => ({
-                    maybeSingle: async () => ({
-                      data: {
-                        id: 'req-1',
-                        user_id: 'cust-1',
-                        status: 'PENDING',
-                        requested_at: '2026-12-29T00:00:00.000Z',
-                        grace_period_ends_at: '2027-01-12T00:00:00.000Z',
-                        reauthenticated_at: '2026-12-29T00:00:00.000Z',
-                        cancelled_at: null,
-                        completed_at: null,
-                        attempts: 0,
-                        last_error: null,
-                      },
-                      error: null,
-                    }),
+                    maybeSingle: async () => ({ data: pendingRow, error: null }),
                   }),
                 };
               },
             };
           },
         }),
-        update: () => ({
-          eq: () => ({
-            eq: () => ({
-              eq: () => ({
-                select: () => ({
-                  single: async () => ({
-                    data: {
-                      id: 'req-1',
-                      user_id: 'cust-1',
-                      status: 'CANCELLED',
-                      requested_at: '2026-12-29T00:00:00.000Z',
-                      grace_period_ends_at: '2027-01-12T00:00:00.000Z',
-                      reauthenticated_at: '2026-12-29T00:00:00.000Z',
-                      cancelled_at: '2026-12-30T00:00:00.000Z',
-                      completed_at: null,
-                      attempts: 0,
-                      last_error: null,
-                    },
-                    error: null,
-                  }),
-                }),
-              }),
-            }),
-          }),
-        }),
+        update: () =>
+          eqChain(
+            {
+              data: {
+                ...pendingRow,
+                status: 'CANCELLED',
+                cancelled_at: '2026-12-30T00:00:00.000Z',
+              },
+              error: null,
+            },
+            filterCalls
+          ),
       }),
     });
 
     const out = await cancelAccountDeletion('cust-1', new Date('2026-12-30T00:00:00.000Z'));
     expect(out.activeRequest?.status).toBe('CANCELLED');
-    expect(eqCalls).toContainEqual(['user_id', 'cust-1']);
+    expect(filterCalls).toContainEqual(['eq', 'user_id', 'cust-1']);
+    // Deadline enforced atomically in the update itself, not just in code.
+    expect(filterCalls).toContainEqual([
+      'gt',
+      'grace_period_ends_at',
+      '2026-12-30T00:00:00.000Z',
+    ]);
+  });
+
+  it('rejects cancellation after the grace period has expired', async () => {
+    const updateSpy = vi.fn();
+    mocks.requireSupabaseDb.mockReturnValue({
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              limit: () => ({
+                maybeSingle: async () => ({
+                  data: {
+                    id: 'req-expired',
+                    user_id: 'cust-1',
+                    status: 'PENDING',
+                    requested_at: '2026-12-01T00:00:00.000Z',
+                    grace_period_ends_at: '2026-12-15T00:00:00.000Z',
+                    reauthenticated_at: '2026-12-01T00:00:00.000Z',
+                    cancelled_at: null,
+                    completed_at: null,
+                    failed_at: null,
+                    attempts: 0,
+                    last_error: null,
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        }),
+        update: updateSpy,
+      }),
+    });
+
+    await expect(
+      cancelAccountDeletion('cust-1', new Date('2026-12-30T00:00:00.000Z'))
+    ).rejects.toMatchObject({ statusCode: 409 });
+    await expect(
+      cancelAccountDeletion('cust-1', new Date('2026-12-15T00:00:00.000Z'))
+    ).rejects.toThrow(/grace period.*expired/i);
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects cancellation when the atomic deadline guard matches zero rows', async () => {
+    // Lookup still shows an active grace period, but by update time the
+    // deadline has passed (or the worker claimed it), so the guarded
+    // update matches nothing and cancellation must not succeed.
+    mocks.requireSupabaseDb.mockReturnValue({
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              limit: () => ({
+                maybeSingle: async () => ({
+                  data: {
+                    id: 'req-race',
+                    user_id: 'cust-1',
+                    status: 'PENDING',
+                    requested_at: '2026-12-29T00:00:00.000Z',
+                    grace_period_ends_at: '2027-01-12T00:00:00.000Z',
+                    reauthenticated_at: '2026-12-29T00:00:00.000Z',
+                    cancelled_at: null,
+                    completed_at: null,
+                    failed_at: null,
+                    attempts: 0,
+                    last_error: null,
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        }),
+        update: () => eqChain({ data: null, error: null }),
+      }),
+    });
+
+    await expect(
+      cancelAccountDeletion('cust-1', new Date('2026-12-30T00:00:00.000Z'))
+    ).rejects.toMatchObject({ statusCode: 409 });
   });
 
   it('processes due deletions idempotently while anonymising PII and preserving financial rows', async () => {
@@ -343,12 +460,13 @@ describe('account deletion service workflow (#155)', () => {
     ];
 
     const authUpdates: Array<{ uid: string; attrs: Record<string, unknown> }> = [];
+    const rpcCalls: Array<{ fn: string; args: unknown }> = [];
     mocks.requireSupabaseDb.mockReturnValue(
-      workerDb({ dueRows, ops, authUpdates })
+      workerDb({ dueRows, ops, authUpdates, rpcCalls })
     );
 
     const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
-    expect(summary).toEqual({ processed: 1, completed: 1, failed: 0, skipped: 0 });
+    expect(summary).toEqual({ processed: 1, completed: 1, failed: 0, skipped: 0, exhausted: 0 });
     expect(ops.some((o) => o.table === 'customer_favourites' && o.op === 'delete')).toBe(true);
     expect(ops.some((o) => o.table === 'orders' && o.op === 'update')).toBe(true);
     expect(ops.some((o) => o.table === 'feedback' && o.op === 'update')).toBe(true);
@@ -358,6 +476,11 @@ describe('account deletion service workflow (#155)', () => {
     expect(authUpdates[0]?.attrs.email).toBe('deleted-cust-1@redacted.invalid');
     expect(authUpdates[0]?.attrs.ban_duration).toBe('876000h');
     expect(authUpdates[0]?.attrs.phone).toBe('');
+    // Sessions are revoked by user id via the service-role RPC (the worker
+    // has no user JWT for auth.admin.signOut).
+    expect(rpcCalls).toEqual([
+      { fn: 'rpc_revoke_user_auth_sessions', args: { p_user_id: 'cust-1' } },
+    ]);
     const auditOp = ops.find((o) => o.table === 'staff_audit_logs' && o.op === 'insert');
     expect(auditOp?.payload).toMatchObject({
       actor_user_id: 'cust-1',
@@ -395,9 +518,9 @@ describe('account deletion service workflow (#155)', () => {
     );
 
     const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
-    expect(summary).toEqual({ processed: 1, completed: 0, failed: 1, skipped: 0 });
+    expect(summary).toEqual({ processed: 1, completed: 0, failed: 1, skipped: 0, exhausted: 0 });
     expect(reqUpdates.some((u) => u.status === 'COMPLETED')).toBe(false);
-    const errUpdate = reqUpdates.find((u) => typeof u.last_error === 'string');
+    const errUpdate = [...reqUpdates].reverse().find((u) => typeof u.last_error === 'string');
     expect(errUpdate?.last_error).toContain('[redacted-email]');
     expect(String(errUpdate?.last_error)).not.toContain('cust@example.com');
   });
@@ -410,7 +533,7 @@ describe('account deletion service workflow (#155)', () => {
     );
 
     const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
-    expect(summary).toEqual({ processed: 0, completed: 0, failed: 0, skipped: 1 });
+    expect(summary).toEqual({ processed: 0, completed: 0, failed: 0, skipped: 1, exhausted: 0 });
     // Nothing was anonymised, deleted, or Auth-disabled for a cancelled request
     expect(ops.filter((o) => o.table !== 'account_deletion_requests')).toHaveLength(0);
     expect(authUpdates).toHaveLength(0);
@@ -427,7 +550,7 @@ describe('account deletion service workflow (#155)', () => {
     );
 
     const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
-    expect(summary).toEqual({ processed: 0, completed: 0, failed: 0, skipped: 1 });
+    expect(summary).toEqual({ processed: 0, completed: 0, failed: 0, skipped: 1, exhausted: 0 });
     expect(ops.filter((o) => o.table !== 'account_deletion_requests')).toHaveLength(0);
   });
 
@@ -440,7 +563,7 @@ describe('account deletion service workflow (#155)', () => {
       workerDb({ dueRows: [dueRequestRow()], auditStore, completionFailures })
     );
     const first = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
-    expect(first).toEqual({ processed: 1, completed: 0, failed: 1, skipped: 0 });
+    expect(first).toEqual({ processed: 1, completed: 0, failed: 1, skipped: 0, exhausted: 0 });
     expect(auditStore).toHaveLength(1);
 
     // Retry: the audit insert now hits the unique index (23505) and must be
@@ -456,7 +579,7 @@ describe('account deletion service workflow (#155)', () => {
       })
     );
     const retry = await processDueAccountDeletions(new Date('2026-12-30T01:00:00.000Z'));
-    expect(retry).toEqual({ processed: 1, completed: 1, failed: 0, skipped: 0 });
+    expect(retry).toEqual({ processed: 1, completed: 1, failed: 0, skipped: 0, exhausted: 0 });
     expect(auditStore).toHaveLength(1);
     expect(auditStore[0]).toMatchObject({
       action: 'customer.account_deletion_completed',
@@ -477,7 +600,68 @@ describe('account deletion service workflow (#155)', () => {
     );
 
     const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
-    expect(summary).toEqual({ processed: 1, completed: 0, failed: 1, skipped: 0 });
+    expect(summary).toEqual({ processed: 1, completed: 0, failed: 1, skipped: 0, exhausted: 0 });
     expect(reqUpdates.some((u) => u.status === 'COMPLETED')).toBe(false);
+  });
+
+  it('fails the attempt instead of completing when session revocation fails', async () => {
+    const reqUpdates: Array<Record<string, unknown>> = [];
+    mocks.requireSupabaseDb.mockReturnValue(
+      workerDb({
+        dueRows: [dueRequestRow()],
+        reqUpdates,
+        rpcError: { message: 'permission denied for function rpc_revoke_user_auth_sessions' },
+      })
+    );
+
+    const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
+    expect(summary).toEqual({ processed: 1, completed: 0, failed: 1, skipped: 0, exhausted: 0 });
+    expect(reqUpdates.some((u) => u.status === 'COMPLETED')).toBe(false);
+    const errUpdate = [...reqUpdates].reverse().find((u) => typeof u.last_error === 'string');
+    expect(String(errUpdate?.last_error)).toContain('rpc_revoke_user_auth_sessions');
+    // Not the final attempt, so it stays PROCESSING for retry (no status change).
+    expect(errUpdate?.status).toBeUndefined();
+  });
+
+  it('moves a request to terminal FAILED when the final attempt fails', async () => {
+    const reqUpdates: Array<Record<string, unknown>> = [];
+    mocks.requireSupabaseDb.mockReturnValue(
+      workerDb({
+        // attempts 4 -> this claim is attempt 5 = MAX_DELETION_ATTEMPTS.
+        dueRows: [dueRequestRow({ status: 'PROCESSING', attempts: 4 })],
+        reqUpdates,
+        authError: { message: 'Auth update failed' },
+      })
+    );
+
+    const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
+    expect(summary).toEqual({ processed: 1, completed: 0, failed: 1, skipped: 0, exhausted: 1 });
+    const terminal = [...reqUpdates].reverse().find((u) => u.status === 'FAILED');
+    expect(terminal).toBeDefined();
+    expect(typeof terminal?.failed_at).toBe('string');
+    expect(String(terminal?.last_error)).toContain('Auth update failed');
+    expect(reqUpdates.some((u) => u.status === 'COMPLETED')).toBe(false);
+  });
+
+  it('sweeps stale exhausted PROCESSING requests to FAILED', async () => {
+    const reqUpdates: Array<Record<string, unknown>> = [];
+    const filterCalls: Array<[string, string, unknown]> = [];
+    mocks.requireSupabaseDb.mockReturnValue(
+      workerDb({
+        dueRows: [],
+        reqUpdates,
+        filterCalls,
+        sweptRows: [{ id: 'req-stale' }],
+      })
+    );
+
+    const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
+    expect(summary).toEqual({ processed: 0, completed: 0, failed: 0, skipped: 0, exhausted: 1 });
+    expect(reqUpdates[0]?.status).toBe('FAILED');
+    expect(typeof reqUpdates[0]?.failed_at).toBe('string');
+    // Only exhausted, stale PROCESSING rows are swept.
+    expect(filterCalls).toContainEqual(['eq', 'status', 'PROCESSING']);
+    expect(filterCalls).toContainEqual(['gte', 'attempts', 5]);
+    expect(filterCalls).toContainEqual(['lt', 'updated_at', '2026-12-29T23:00:00.000Z']);
   });
 });
