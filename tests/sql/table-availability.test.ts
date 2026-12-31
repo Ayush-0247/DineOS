@@ -334,4 +334,48 @@ describe('00037_table_availability (PGlite)', () => {
 
     await setAvailability(tenantB, 'IN_SERVICE', null);
   });
+
+it('blocks confirming an existing booking by changing only its status', async () => {
+  const booking = await one(
+    db,
+    `INSERT INTO public.floor_bookings
+      (restaurant_id, kind, status, guest_name, party_size, table_id, starts_at, duration_minutes)
+     VALUES ($1, 'RESERVATION', 'PENDING', 'Guest', 2, $2, now() + interval '1 day', 90)
+     RETURNING id, status`,
+    [tenantB.restaurantId, tenantB.tableId]
+  );
+  expect(booking.status).toBe('PENDING');
+
+  await setAvailability(tenantB, 'OUT_OF_SERVICE', 'Maintenance');
+
+  await expect(
+    rows(db, `UPDATE public.floor_bookings SET status = 'CONFIRMED' WHERE id = $1`, [booking.id])
+  ).rejects.toThrow(/temporarily out of service/);
+
+  const after = await one(db, 'SELECT status FROM public.floor_bookings WHERE id = $1', [
+    booking.id,
+  ]);
+  expect(after.status).toBe('PENDING');
+
+  await setAvailability(tenantB, 'IN_SERVICE', null);
+});
+
+it('keeps availability history when the actor is cleared', async () => {
+  await setAvailability(tenantB, 'OUT_OF_SERVICE', 'Maintenance');
+
+  const updated = await one(
+    db,
+    `UPDATE public.restaurant_tables
+     SET availability_changed_by = NULL
+     WHERE id = $1
+     RETURNING availability_status, out_of_service_reason, availability_changed_at, availability_changed_by`,
+    [tenantB.tableId]
+  );
+  expect(updated.availability_status).toBe('OUT_OF_SERVICE');
+  expect(updated.out_of_service_reason).toBe('Maintenance');
+  expect(updated.availability_changed_at).not.toBeNull();
+  expect(updated.availability_changed_by).toBeNull();
+
+  await setAvailability(tenantB, 'IN_SERVICE', null);
+});
 });
