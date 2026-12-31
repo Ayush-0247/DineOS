@@ -14,16 +14,12 @@
 -- checkout window. The SQL test setup applies this file twice to prove
 -- re-running it is safe.
 --
--- Version coordinated with issue #85: re-audited 2026-12-30. Main now ends
--- at 00032_menu_image_lifecycle.sql (00029 was taken by
--- 00029_atomic_alert_assignment.sql after this change was first proposed),
--- PR #171 claims 00033, and the other open migration pull requests claim
--- versions already on main or in collision (00015 to 00029) and stay
--- reconciled under #85, so 00034 is the next unclaimed sequential version.
--- This version is not final until the maintainer confirms which migrations
--- have been applied to shared/production databases in #85; confirm there
--- before applying this to a shared environment, and renumber again if the
--- deployment history says otherwise.
+-- Version 00035 assigned in Discussion #186 (2026-12-31), after main
+-- took 00033 and 00034. This file was renamed to version 00035; the
+-- SQL below is unchanged apart from this header comment. If main
+-- moves again, renumber this file and its references in
+-- tests/sql/setup.ts, docs/ARCHITECTURE.md and README.md together;
+-- the SQL below does not depend on the version number.
 --
 -- Lifecycle:
 --   * rpc_reserve_razorpay_checkout() atomically reserves the outstanding

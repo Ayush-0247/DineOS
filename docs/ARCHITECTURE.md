@@ -146,13 +146,13 @@ README for the exact setup steps):
    posting. See [Inventory stocktakes](./INVENTORY_STOCKTAKES.md).
 9. `00032_menu_image_lifecycle.sql` — tracks uploaded menu images and their
    cleanup. See [Menu images](./MENU_IMAGES.md).
-10. `00034_razorpay_checkout_reservations.sql` — reserves Razorpay checkout
+10. `00035_razorpay_checkout_reservations.sql` — reserves Razorpay checkout
     balances atomically, reuses live attempts, expires abandoned checkouts,
     and records superseded captures for reconciliation or refund. Depends
-    only on `00002` and `00006`. Version re-audited 2026-12-30 against
-    `main` (through `00032`) and every open PR (`00033` claimed by #171);
-    not final until the maintainer confirms the shared/production
-    deployment history in issue #85.
+    only on `00002` and `00006`. Version `00035` assigned in Discussion
+    #186 (2026-12-31), after `main` took `00033` and `00034`; renamed
+    with references updated and SQL unchanged apart from the header
+    comment.
 
 `supabase/seed.sql` (or `npm run db:seed`) loads the demo restaurant.
 
