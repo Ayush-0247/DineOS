@@ -65,6 +65,12 @@ function workerDb(options: {
   ops?: Array<{ table: string; op: string; payload?: unknown }>;
   reqUpdates?: Array<Record<string, unknown>>;
   authUpdates?: Array<{ uid: string; attrs: Record<string, unknown> }>;
+  // Shared audit-event store enforcing the migration's partial unique index:
+  // a second completion event for the same request returns 23505.
+  auditStore?: Array<Record<string, unknown>>;
+  auditError?: { code: string; message: string } | null;
+  // Shared counter: fail this many COMPLETED updates before succeeding.
+  completionFailures?: { remaining: number };
 }) {
   const claimData = options.claimData === undefined ? { id: 'req-due' } : options.claimData;
   return {
@@ -96,6 +102,17 @@ function workerDb(options: {
           update: (payload: Record<string, unknown>) => {
             options.ops?.push({ table, op: 'update', payload });
             options.reqUpdates?.push(payload);
+            if (
+              payload.status === 'COMPLETED' &&
+              options.completionFailures &&
+              options.completionFailures.remaining > 0
+            ) {
+              options.completionFailures.remaining -= 1;
+              return eqChain({
+                data: null,
+                error: { message: 'completion update failed' },
+              });
+            }
             const isClaim = payload.status === 'PROCESSING';
             return eqChain({ data: isClaim ? claimData : { id: 'req-due' }, error: null });
           },
@@ -112,6 +129,26 @@ function workerDb(options: {
         },
         insert: async (payload: unknown) => {
           options.ops?.push({ table, op: 'insert', payload });
+          if (table === 'staff_audit_logs') {
+            if (options.auditError) return { error: options.auditError };
+            const row = payload as Record<string, unknown>;
+            const duplicate = options.auditStore?.some(
+              (existing) =>
+                existing.action === row.action &&
+                existing.entity_type === row.entity_type &&
+                existing.entity_id === row.entity_id
+            );
+            if (duplicate) {
+              return {
+                error: {
+                  code: '23505',
+                  message:
+                    'duplicate key value violates unique constraint "uq_staff_audit_logs_account_deletion_completed"',
+                },
+              };
+            }
+            options.auditStore?.push(row);
+          }
           return { error: null };
         },
       };
@@ -392,5 +429,55 @@ describe('account deletion service workflow (#155)', () => {
     const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
     expect(summary).toEqual({ processed: 0, completed: 0, failed: 0, skipped: 1 });
     expect(ops.filter((o) => o.table !== 'account_deletion_requests')).toHaveLength(0);
+  });
+
+  it('keeps exactly one completion audit event when completion fails after the audit insert and the request is retried', async () => {
+    const auditStore: Array<Record<string, unknown>> = [];
+    const completionFailures = { remaining: 1 };
+
+    // First attempt: audit event is inserted, then the COMPLETED update fails.
+    mocks.requireSupabaseDb.mockReturnValue(
+      workerDb({ dueRows: [dueRequestRow()], auditStore, completionFailures })
+    );
+    const first = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
+    expect(first).toEqual({ processed: 1, completed: 0, failed: 1, skipped: 0 });
+    expect(auditStore).toHaveLength(1);
+
+    // Retry: the audit insert now hits the unique index (23505) and must be
+    // treated as already recorded, so the request still completes and no
+    // second audit event is written.
+    const reqUpdates: Array<Record<string, unknown>> = [];
+    mocks.requireSupabaseDb.mockReturnValue(
+      workerDb({
+        dueRows: [dueRequestRow({ status: 'PROCESSING', attempts: 1 })],
+        auditStore,
+        completionFailures,
+        reqUpdates,
+      })
+    );
+    const retry = await processDueAccountDeletions(new Date('2026-12-30T01:00:00.000Z'));
+    expect(retry).toEqual({ processed: 1, completed: 1, failed: 0, skipped: 0 });
+    expect(auditStore).toHaveLength(1);
+    expect(auditStore[0]).toMatchObject({
+      action: 'customer.account_deletion_completed',
+      entity_type: 'account_deletion_request',
+      entity_id: 'req-due',
+    });
+    expect(reqUpdates.some((u) => u.status === 'COMPLETED')).toBe(true);
+  });
+
+  it('still fails the attempt when the audit insert fails for a reason other than a duplicate event', async () => {
+    const reqUpdates: Array<Record<string, unknown>> = [];
+    mocks.requireSupabaseDb.mockReturnValue(
+      workerDb({
+        dueRows: [dueRequestRow()],
+        auditError: { code: '42501', message: 'permission denied for table staff_audit_logs' },
+        reqUpdates,
+      })
+    );
+
+    const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
+    expect(summary).toEqual({ processed: 1, completed: 0, failed: 1, skipped: 0 });
+    expect(reqUpdates.some((u) => u.status === 'COMPLETED')).toBe(false);
   });
 });

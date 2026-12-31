@@ -359,7 +359,13 @@ export async function processDueAccountDeletions(
 
       // 6. Record a non-PII audit event in staff_audit_logs (the project's
       //    existing audit table) before completion, so a completed deletion
-      //    always has a corresponding audit trail entry.
+      //    always has a corresponding audit trail entry. This insert is
+      //    idempotent: a partial unique index
+      //    (uq_staff_audit_logs_account_deletion_completed) allows only one
+      //    completion event per deletion request, so if a previous attempt
+      //    inserted the event but then failed before marking the request
+      //    COMPLETED, the retry hits a unique violation (23505) here and
+      //    treats the event as already recorded instead of duplicating it.
       const auditRes = await db.from('staff_audit_logs').insert({
         restaurant_id: null,
         actor_user_id: req.user_id,
@@ -368,7 +374,7 @@ export async function processDueAccountDeletions(
         entity_id: req.id,
         metadata: { attempts: nextAttempts },
       });
-      if (auditRes.error) throw auditRes.error;
+      if (auditRes.error && auditRes.error.code !== '23505') throw auditRes.error;
 
       // 7. Mark request COMPLETED only after Auth account is disabled, PII
       //    is scrubbed and the audit event is written. The status/attempts
