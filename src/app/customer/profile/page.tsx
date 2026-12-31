@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Download, LogOut, User } from 'lucide-react';
+import { Download, LogOut, Trash2, User } from 'lucide-react';
 import { Button, Card, Input, Spinner } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
 import { useLocale } from '@/contexts/LocaleContext';
@@ -26,6 +26,24 @@ export default function CustomerProfilePage() {
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
+  const [deletionStatus, setDeletionStatus] = useState<{
+    gracePeriodDays: number;
+    retentionPolicy: Array<{
+      category: string;
+      action: 'DELETE' | 'ANONYMISE' | 'RETAIN_MINIMAL';
+      summary: string;
+      rationale: string;
+    }>;
+    activeRequest: {
+      id: string;
+      status: 'PENDING' | 'CANCELLED' | 'PROCESSING' | 'COMPLETED' | 'FAILED';
+      requestedAt: string;
+      gracePeriodEndsAt: string;
+    } | null;
+  } | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState('');
+  const [deletionBusy, setDeletionBusy] = useState(false);
+  const [deletionError, setDeletionError] = useState('');
 
   useEffect(() => {
     fetch('/api/customer/profile', { cache: 'no-store' })
@@ -38,6 +56,14 @@ export default function CustomerProfilePage() {
           setProfile(json.profile);
           setFullName(json.profile.fullName || '');
           setPhone(json.profile.phone || '');
+          void fetch('/api/customer/account-deletion', { cache: 'no-store' })
+            .then(async (r) => (r.ok ? r.json() : null))
+            .then((delJson) => {
+              if (delJson?.retentionPolicy) {
+                setDeletionStatus(delJson);
+              }
+            })
+            .catch(() => null);
         }
       })
       .finally(() => setLoading(false));
@@ -93,6 +119,46 @@ export default function CustomerProfilePage() {
       );
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleRequestDeletion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDeletionError('');
+    setDeletionBusy(true);
+    try {
+      const res = await fetch('/api/customer/account-deletion', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmationPhrase: deleteConfirm }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        setDeletionError(json?.error || 'Could not submit account deletion request.');
+        return;
+      }
+      setDeletionStatus(json);
+      setDeleteConfirm('');
+      toast({ title: 'Account deletion scheduled.', kind: 'success' });
+    } finally {
+      setDeletionBusy(false);
+    }
+  };
+
+  const handleCancelDeletion = async () => {
+    setDeletionError('');
+    setDeletionBusy(true);
+    try {
+      const res = await fetch('/api/customer/account-deletion', { method: 'DELETE' });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        setDeletionError(json?.error || 'Could not cancel account deletion request.');
+        return;
+      }
+      setDeletionStatus(json);
+      toast({ title: 'Account deletion request cancelled.', kind: 'success' });
+    } finally {
+      setDeletionBusy(false);
     }
   };
 
@@ -177,6 +243,79 @@ export default function CustomerProfilePage() {
               {exportError ? 'Retry export' : 'Export my data (JSON)'}
             </Button>
           </div>
+        </Card>
+      )}
+
+      {profile && (
+        <Card className="p-6 space-y-4 border-red-200">
+          <div>
+            <h2 className="text-sm font-semibold text-[#171717]">Delete account</h2>
+            <p className="mt-1 text-xs text-[#525252]">
+              Request permanent deletion with a{' '}
+              {deletionStatus?.gracePeriodDays ?? 14}-day cooling-off period. You can cancel any
+              time before the grace period ends.
+            </p>
+          </div>
+
+          <ul className="space-y-1.5 text-xs text-[#525252]">
+            {(deletionStatus?.retentionPolicy ?? []).map((item) => (
+              <li key={item.category}>
+                <span className="font-medium text-[#171717]">{item.category}:</span>{' '}
+                {item.summary}
+              </li>
+            ))}
+          </ul>
+
+          {deletionError && (
+            <p role="alert" className="text-xs text-red-700">
+              {deletionError}
+            </p>
+          )}
+
+          {deletionStatus?.activeRequest?.status === 'PENDING' ? (
+            <div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+              <p>
+                Deletion scheduled for{' '}
+                <strong>
+                  {new Date(deletionStatus.activeRequest.gracePeriodEndsAt).toLocaleDateString()}
+                </strong>
+                .
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                loading={deletionBusy}
+                onClick={() => void handleCancelDeletion()}
+              >
+                Cancel deletion request
+              </Button>
+            </div>
+          ) : (
+            <>
+              {deletionStatus?.activeRequest?.status === 'FAILED' && (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800"
+                >
+                  Your previous deletion request could not be completed after several attempts
+                  and needs review. You can submit a new request below, or contact support if
+                  this keeps happening.
+                </p>
+              )}
+              <form onSubmit={handleRequestDeletion} className="space-y-3">
+                <Input
+                  label='Type "DELETE MY ACCOUNT" to confirm'
+                  value={deleteConfirm}
+                  onChange={(e) => setDeleteConfirm(e.target.value)}
+                  placeholder="DELETE MY ACCOUNT"
+                />
+                <Button type="submit" variant="outline" loading={deletionBusy}>
+                  <Trash2 className="h-4 w-4 text-red-700" strokeWidth={1.75} />
+                  Request account deletion
+                </Button>
+              </form>
+            </>
+          )}
         </Card>
       )}
     </div>
