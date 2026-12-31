@@ -27,7 +27,7 @@ interface RestaurantSettingsPayload {
     sgstPercent?: number;
     pricesIncludeTax?: boolean;
     serviceChargeApplyAfterDiscount?: boolean;
-    discountRules?: Array<{ id: string; label: string; enabled: boolean; type: 'PERCENTAGE' | 'FIXED'; value: number; priority: number; minimumSubtotalPaise?: number; startsAt?: string | null; endsAt?: string | null; menuItemIds?: string[]; categoryIds?: string[]; requiresCustomer?: boolean }>;
+    discountRules?: Array<{ id: string; label: string; enabled: boolean; type: 'PERCENTAGE' | 'FIXED'; value: number; priority: number; minimumSubtotalPaise?: number; startsAt?: string | null; endsAt?: string | null; menuItemIds?: string[]; categoryIds?: string[]; requiresCustomer?: boolean; requiresPromoCode?: boolean }>;
   };
   paymentConfig: {
     allowCash: boolean;
@@ -358,9 +358,11 @@ export default function AdminSettingsPage() {
                   onChange={(e) => setForm({ ...form, taxConfig: { ...form.taxConfig, discountRules: (form.taxConfig.discountRules ?? []).map((item, i) => i === index ? { ...item, menuItemIds: e.target.value.split(',').map((value) => value.trim()).filter(Boolean) } : item) } })} />
                 <Input label="Category IDs (comma-separated)" disabled={!canManagePricing} value={(rule.categoryIds ?? []).join(',')}
                   onChange={(e) => setForm({ ...form, taxConfig: { ...form.taxConfig, discountRules: (form.taxConfig.discountRules ?? []).map((item, i) => i === index ? { ...item, categoryIds: e.target.value.split(',').map((value) => value.trim()).filter(Boolean) } : item) } })} />
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-4">
                   <label className="flex items-center gap-2 text-xs"><input type="checkbox" disabled={!canManagePricing} checked={Boolean(rule.requiresCustomer)}
                     onChange={(e) => setForm({ ...form, taxConfig: { ...form.taxConfig, discountRules: (form.taxConfig.discountRules ?? []).map((item, i) => i === index ? { ...item, requiresCustomer: e.target.checked } : item) } })} /> Signed-in customers only</label>
+                  <label className="flex items-center gap-2 text-xs"><input type="checkbox" disabled={!canManagePricing} checked={Boolean(rule.requiresPromoCode)}
+                    onChange={(e) => setForm({ ...form, taxConfig: { ...form.taxConfig, discountRules: (form.taxConfig.discountRules ?? []).map((item, i) => i === index ? { ...item, requiresPromoCode: e.target.checked } : item) } })} /> Promo code only</label>
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <label className="flex items-center gap-2 text-xs"><input type="checkbox" disabled={!canManagePricing} checked={rule.enabled}

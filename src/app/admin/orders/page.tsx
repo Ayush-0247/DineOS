@@ -16,6 +16,7 @@ interface AdminOrderRow {
   serviceChargePaise: number;
   discountAmountPaise: number;
   totalAmountPaise: number;
+  pricingSnapshot?: { promo?: { code?: string } } | null;
   paymentStatus: string;
   preferredPaymentMethod: string | null;
   specialInstructions: string | null;
@@ -27,6 +28,9 @@ interface AdminOrderRow {
     id: string;
     itemNameSnapshot: string;
     quantity: number;
+    voidedQuantity?: number;
+    voidStatus?: 'ACTIVE' | 'PARTIALLY_VOIDED' | 'VOIDED';
+    voidReasons?: string[];
     totalPricePaise: number;
   }>;
 }
@@ -41,6 +45,10 @@ export default function AdminOrdersPage() {
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<AdminOrderRow | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [voidingItemId, setVoidingItemId] = useState<string | null>(null);
+  const [voidQty, setVoidQty] = useState(1);
+  const [voidReason, setVoidReason] = useState('');
+  const [managerOverride, setManagerOverride] = useState(false);
 
   const loadOrders = useCallback(async () => {
     try {
@@ -96,6 +104,44 @@ export default function AdminOrdersPage() {
         return;
       }
       toast({ title: 'Order cancelled', kind: 'info' });
+      setSelected(null);
+      await loadOrders();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleVoidItem = async (order: AdminOrderRow, itemId: string) => {
+    setBusyId(`void:${itemId}`);
+    try {
+      const res = await fetch(`/api/admin/orders/${order.id}/items/${itemId}/void`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          quantity: voidQty,
+          reason: voidReason.trim(),
+          idempotencyKey:
+            typeof crypto !== 'undefined' && crypto.randomUUID
+              ? crypto.randomUUID()
+              : `void-${itemId}-${Date.now()}`,
+          managerOverride,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        toast({ title: json.error || 'Could not void item', kind: 'error' });
+        return;
+      }
+      toast({
+        title: json.voided?.parentOrderStatusTransitioned
+          ? 'Item voided — order cancelled'
+          : 'Item voided',
+        kind: 'success',
+      });
+      setVoidingItemId(null);
+      setVoidQty(1);
+      setVoidReason('');
+      setManagerOverride(false);
       setSelected(null);
       await loadOrders();
     } finally {
@@ -225,20 +271,122 @@ export default function AdminOrdersPage() {
 
       <Modal
         isOpen={Boolean(selected)}
-        onClose={() => setSelected(null)}
+        onClose={() => {
+          setSelected(null);
+          setVoidingItemId(null);
+        }}
         title={selected ? `Order #${selected.orderNumber} (Table ${selected.tableNumber || '—'})` : ''}
       >
         {selected && (
           <div className="space-y-4">
             <div className="divide-y divide-[#171717]/8 text-sm">
-              {selected.items.map((it) => (
-                <div key={it.id} className="flex justify-between py-2">
-                  <span>
-                    {it.quantity}× {it.itemNameSnapshot}
-                  </span>
-                  <span className="font-mono tabular-nums">{formatINR(it.totalPricePaise)}</span>
-                </div>
-              ))}
+              {selected.items.map((it) => {
+                const voidedQty = it.voidedQuantity ?? 0;
+                const remainingQty = Math.max(0, it.quantity - voidedQty);
+                const voidStatus = it.voidStatus ?? 'ACTIVE';
+                const canVoid =
+                  remainingQty > 0 && !['COMPLETED', 'CANCELLED'].includes(selected.status);
+                const needsOverride = ['PREPARING', 'READY', 'SERVED'].includes(selected.status);
+                return (
+                  <div key={it.id} className="py-2 space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={voidStatus === 'VOIDED' ? 'line-through text-[#737373]' : ''}>
+                            {it.quantity}× {it.itemNameSnapshot}
+                          </span>
+                          {voidStatus !== 'ACTIVE' && (
+                            <Badge tone={voidStatus === 'VOIDED' ? 'red' : 'amber'}>
+                              {voidStatus === 'VOIDED'
+                                ? 'Voided'
+                                : `${voidedQty}/${it.quantity} voided`}
+                            </Badge>
+                          )}
+                        </div>
+                        {it.voidReasons && it.voidReasons.length > 0 && (
+                          <p className="text-xs text-[#737373]">
+                            Void reason: {it.voidReasons.join('; ')}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono tabular-nums">{formatINR(it.totalPricePaise)}</span>
+                        {canVoid && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setVoidingItemId(voidingItemId === it.id ? null : it.id);
+                              setVoidQty(1);
+                              setVoidReason('');
+                              setManagerOverride(false);
+                            }}
+                          >
+                            Void
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                    {voidingItemId === it.id && (
+                      <div className="rounded-lg border border-[#171717]/10 bg-[#fafafa] p-3 space-y-2 text-xs">
+                        <div className="grid gap-2 sm:grid-cols-3">
+                          <label className="space-y-1">
+                            <span className="block text-[#525252]">Qty (max {remainingQty})</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={remainingQty}
+                              value={voidQty}
+                              onChange={(e) =>
+                                setVoidQty(
+                                  Math.max(1, Math.min(remainingQty, Number(e.target.value) || 1))
+                                )
+                              }
+                              className="h-8 w-full rounded border border-[#171717]/15 bg-white px-2"
+                            />
+                          </label>
+                          <label className="space-y-1 sm:col-span-2">
+                            <span className="block text-[#525252]">Reason (required)</span>
+                            <input
+                              type="text"
+                              value={voidReason}
+                              onChange={(e) => setVoidReason(e.target.value)}
+                              placeholder="e.g. Guest changed mind"
+                              className="h-8 w-full rounded border border-[#171717]/15 bg-white px-2"
+                            />
+                          </label>
+                        </div>
+                        {needsOverride && (
+                          <label className="flex items-center gap-2 text-amber-800">
+                            <input
+                              type="checkbox"
+                              checked={managerOverride}
+                              onChange={(e) => setManagerOverride(e.target.checked)}
+                            />
+                            Manager override (order is already {selected.status})
+                          </label>
+                        )}
+                        <div className="flex justify-end gap-2">
+                          <Button size="sm" variant="outline" onClick={() => setVoidingItemId(null)}>
+                            Cancel
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            loading={busyId === `void:${it.id}`}
+                            disabled={
+                              voidReason.trim().length < 3 || (needsOverride && !managerOverride)
+                            }
+                            onClick={() => void handleVoidItem(selected, it.id)}
+                          >
+                            Confirm void
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
             <div className="border-t border-[#171717]/8 pt-3 text-xs space-y-1 text-[#525252]">
               <div className="flex justify-between">
@@ -247,7 +395,11 @@ export default function AdminOrdersPage() {
               </div>
               {selected.discountAmountPaise > 0 && (
                 <div className="flex justify-between text-emerald-700">
-                  <span>Discount</span>
+                  <span>
+                    {selected.pricingSnapshot?.promo?.code
+                      ? `Discount (${selected.pricingSnapshot.promo.code})`
+                      : 'Discount'}
+                  </span>
                   <span>−{formatINR(selected.discountAmountPaise)}</span>
                 </div>
               )}

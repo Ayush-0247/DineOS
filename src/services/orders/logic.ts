@@ -265,6 +265,7 @@ export interface KitchenOrderSource {
     id: string;
     itemNameSnapshot: string;
     quantity: number;
+    voidedQuantity?: number;
     customizationSnapshot: OrderCustomizationSnapshot[];
     specialInstructions: string | null;
   }>;
@@ -297,6 +298,7 @@ export interface KitchenProjectedTicket {
     id: string;
     itemNameSnapshot: string;
     quantity: number;
+    voidedQuantity?: number;
     customizationSnapshot: OrderCustomizationSnapshot[];
     specialInstructions: string | null;
   }>;
@@ -321,13 +323,18 @@ export function projectOrderForKitchen(
     createdAt: new Date(order.createdAt).toISOString(),
     updatedAt: new Date(order.updatedAt).toISOString(),
     isOverdue: isActiveKitchenTicket && elapsedMinutes >= overdueThresholdMinutes,
-    items: order.items.map((item) => ({
-      id: item.id,
-      itemNameSnapshot: item.itemNameSnapshot,
-      quantity: item.quantity,
-      customizationSnapshot: item.customizationSnapshot,
-      specialInstructions: item.specialInstructions,
-    })),
+    items: order.items
+      .map((item) => {
+        const voided = Math.max(0, Math.min(item.quantity, item.voidedQuantity ?? 0));
+        return {
+          id: item.id,
+          itemNameSnapshot: item.itemNameSnapshot,
+          quantity: item.quantity - voided,
+          customizationSnapshot: item.customizationSnapshot,
+          specialInstructions: item.specialInstructions,
+        };
+      })
+      .filter((item) => item.quantity > 0),
   };
 }
 
@@ -485,6 +492,7 @@ export interface CanonicalOrderPayloadInput {
   items: readonly CanonicalOrderItemInput[];
   specialInstructions?: string | null;
   paymentMethod: 'CASH' | 'UPI';
+  promoCode?: string | null;
 }
 
 export function buildOrderActorKey(
@@ -518,10 +526,12 @@ export function serializeCanonicalOrderPayload(input: CanonicalOrderPayloadInput
       );
     });
 
+  const normalizedPromo = (input.promoCode ?? '').trim().toUpperCase();
   return JSON.stringify({
     items: normalizedItems,
     specialInstructions: (input.specialInstructions ?? '').trim(),
     paymentMethod: input.paymentMethod,
+    ...(normalizedPromo ? { promoCode: normalizedPromo } : {}),
   });
 }
 

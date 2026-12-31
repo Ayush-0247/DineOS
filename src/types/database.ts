@@ -24,6 +24,7 @@ export type PaymentStatus =
   | 'PARTIALLY_REFUNDED';
 export type RefundStatus = 'PENDING' | 'PROCESSED' | 'FAILED';
 export type DocumentType = 'ORDER_CONFIRMATION' | 'PAYMENT_RECEIPT' | 'GST_TAX_INVOICE';
+export type ReceiptEmailDeliveryStatus = 'PENDING' | 'SENT' | 'FAILED';
 export type SplitType = 'EQUAL' | 'ITEM_BASED' | 'CUSTOM';
 export type BillSplitStatus = 'OPEN' | 'PARTIALLY_PAID' | 'SETTLED' | 'CANCELLED';
 export type AlertType =
@@ -69,7 +70,18 @@ export interface TaxConfig {
   sgstPercent?: number;
   pricesIncludeTax?: boolean;
   serviceChargeApplyAfterDiscount?: boolean;
-  discountRules?: Array<{ id: string; label: string; enabled: boolean; type: 'PERCENTAGE' | 'FIXED'; value: number; priority: number; startsAt?: string | null; endsAt?: string | null; minimumSubtotalPaise?: number; menuItemIds?: string[]; categoryIds?: string[]; requiresCustomer?: boolean }>;
+  discountRules?: Array<{ id: string; label: string; enabled: boolean; type: 'PERCENTAGE' | 'FIXED'; value: number; priority: number; startsAt?: string | null; endsAt?: string | null; minimumSubtotalPaise?: number; menuItemIds?: string[]; categoryIds?: string[]; requiresCustomer?: boolean; requiresPromoCode?: boolean }>;
+}
+
+export type PromoCodeStatus = 'ACTIVE' | 'PAUSED' | 'EXPIRED';
+export type PromoRedemptionStatus = 'CONSUMED' | 'RELEASED';
+
+export interface ReceiptPromotionSnapshot {
+  code: string;
+  label: string;
+  type: 'PERCENTAGE' | 'FIXED';
+  value: number;
+  amountPaise: number;
 }
 
 export interface PaymentConfig {
@@ -142,6 +154,7 @@ export interface ReceiptSnapshotData {
     serviceChargePaise: number;
     serviceChargePercent: number;
     discountPaise: number;
+    promotion?: ReceiptPromotionSnapshot | null;
     totalPaise: number;
     paidPaise: number;
     paymentMethod?: string | null;
@@ -245,7 +258,11 @@ export interface DbRestaurantTableRow {
   table_number: string;
   section: string | null;
   capacity: number;
-  qr_token: string;
+  qr_token: string | null;
+  qr_rotated_at?: string | null;
+  qr_rotated_by?: string | null;
+  qr_revoked_at?: string | null;
+  qr_revoked_by?: string | null;
   is_active: boolean;
   assigned_waiter_id: string | null;
   created_at: string;
@@ -363,6 +380,8 @@ export interface DbOrderIdempotencyKeyRow {
   updated_at: string;
 }
 
+export type OrderItemVoidStatus = 'ACTIVE' | 'PARTIALLY_VOIDED' | 'VOIDED';
+
 export interface DbOrderItemRow {
   id: string;
   restaurant_id: string;
@@ -374,6 +393,23 @@ export interface DbOrderItemRow {
   customization_snapshot: OrderCustomizationSnapshot[];
   special_instructions: string | null;
   total_price_paise: number;
+  voided_quantity?: number;
+  void_status?: OrderItemVoidStatus;
+  created_at: string;
+}
+
+export interface DbOrderItemVoidRow {
+  id: string;
+  restaurant_id: string;
+  order_id: string;
+  order_item_id: string;
+  quantity_voided: number;
+  reason: string;
+  voided_by: string;
+  voided_by_role: MemberRole;
+  manager_override: boolean;
+  idempotency_key: string;
+  inventory_restored: boolean;
   created_at: string;
 }
 
@@ -478,6 +514,23 @@ export interface DbReceiptRow {
   snapshot_data: ReceiptSnapshotData;
   storage_path: string | null;
   generated_at: string;
+}
+
+export interface DbReceiptEmailDeliveryRow {
+  id: string;
+  restaurant_id: string;
+  order_id: string;
+  receipt_id: string;
+  customer_id: string;
+  status: ReceiptEmailDeliveryStatus;
+  failure_code: string | null;
+  idempotency_key: string;
+  provider_message_id: string | null;
+  is_resend: boolean;
+  requested_at: string;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface DbIngredientRow {
@@ -778,7 +831,11 @@ export interface RestaurantTableModel {
   tableNumber: string;
   section: string | null;
   capacity: number;
-  qrToken: string;
+  qrToken: string | null;
+  qrRotatedAt: string | null;
+  qrRotatedBy: string | null;
+  qrRevokedAt: string | null;
+  qrRevokedBy: string | null;
   isActive: boolean;
   assignedWaiterId: string | null;
   createdAt: string;
@@ -890,6 +947,9 @@ export interface OrderItemModel {
   menuItemId: string | null;
   itemNameSnapshot: string;
   quantity: number;
+  voidedQuantity: number;
+  voidStatus: OrderItemVoidStatus;
+  voidReasons?: string[];
   unitPriceSnapshotPaise: number;
   customizationSnapshot: OrderCustomizationSnapshot[];
   specialInstructions: string | null;
@@ -998,6 +1058,17 @@ export interface ReceiptModel {
   snapshotData: ReceiptSnapshotData;
   storagePath: string | null;
   generatedAt: string;
+}
+
+export interface ReceiptEmailDeliveryRecord {
+  id: string;
+  status: ReceiptEmailDeliveryStatus;
+  failureCode: string | null;
+  failureMessage: string | null;
+  isResend: boolean;
+  requestedAt: string;
+  completedAt: string | null;
+  retryable: boolean;
 }
 
 export interface IngredientModel {
@@ -1145,4 +1216,77 @@ export interface GameMoveModel {
   moveNumber: number;
   movePayload: Record<string, unknown>;
   createdAt: string;
+}
+
+export interface DbPromoCodeRow {
+  id: string;
+  restaurant_id: string;
+  code: string;
+  discount_rule_id: string;
+  status: PromoCodeStatus;
+  global_usage_limit: number | null;
+  per_customer_usage_limit: number | null;
+  usage_count: number;
+  starts_at: string | null;
+  ends_at: string | null;
+  minimum_subtotal_paise: number | null;
+  requires_customer: boolean;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DbPromoCodeRedemptionRow {
+  id: string;
+  restaurant_id: string;
+  promo_code_id: string;
+  order_id: string;
+  code_snapshot: string;
+  discount_rule_id_snapshot: string;
+  customer_id: string | null;
+  guest_session_id: string | null;
+  actor_key: string;
+  status: PromoRedemptionStatus;
+  discount_amount_paise: number;
+  redemption_snapshot: Record<string, unknown>;
+  created_at: string;
+  released_at: string | null;
+  release_reason: string | null;
+}
+
+export interface PromoCodeModel {
+  id: string;
+  restaurantId: string;
+  code: string;
+  discountRuleId: string;
+  status: PromoCodeStatus;
+  globalUsageLimit: number | null;
+  perCustomerUsageLimit: number | null;
+  usageCount: number;
+  startsAt: string | null;
+  endsAt: string | null;
+  minimumSubtotalPaise: number | null;
+  requiresCustomer: boolean;
+  createdBy: string | null;
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PromoCodeRedemptionModel {
+  id: string;
+  restaurantId: string;
+  promoCodeId: string;
+  orderId: string;
+  codeSnapshot: string;
+  discountRuleIdSnapshot: string;
+  customerId: string | null;
+  guestSessionId: string | null;
+  status: PromoRedemptionStatus;
+  discountAmountPaise: number;
+  redemptionSnapshot: Record<string, unknown>;
+  createdAt: string;
+  releasedAt: string | null;
+  releaseReason: string | null;
 }

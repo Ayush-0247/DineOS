@@ -1,5 +1,12 @@
 import 'server-only';
 import nodemailer from 'nodemailer';
+import {
+  buildSafeReceiptEmailContent,
+  classifySmtpFailureCode,
+  sanitizeHeaderText,
+  sanitizeMessageId,
+} from '@/lib/receipts/email-template';
+import type { DocumentType, ReceiptSnapshotData } from '@/types/database';
 
 export interface EmailSendResult {
   sent: boolean;
@@ -119,32 +126,55 @@ export async function sendReceiptEmail(params: {
   restaurantName: string;
   receiptNumber: string;
   pdfBuffer: Buffer;
+  documentType?: DocumentType;
+  generatedAtIso?: string;
+  snapshot?: ReceiptSnapshotData;
 }): Promise<EmailSendResult> {
   const cfg = getSmtpConfig();
   if (!cfg) {
     return { sent: false, reason: 'SMTP_NOT_CONFIGURED' };
   }
 
+  const safeReceiptNumber = sanitizeHeaderText(params.receiptNumber, 64) || 'receipt';
+  const safeRestaurantName = sanitizeHeaderText(params.restaurantName, 120) || 'DineOS';
+  const attachmentName = `${safeReceiptNumber.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
+  const content =
+    params.snapshot && params.documentType && params.generatedAtIso
+      ? buildSafeReceiptEmailContent({
+          receiptNumber: safeReceiptNumber,
+          documentType: params.documentType,
+          generatedAtIso: params.generatedAtIso,
+          snapshot: params.snapshot,
+        })
+      : {
+          subject: `Your receipt ${safeReceiptNumber} from ${safeRestaurantName}`,
+          text: `Thank you for dining at ${safeRestaurantName}. Your receipt (${safeReceiptNumber}) is attached.`,
+          html: undefined,
+        };
+
   try {
     const transporter = createTransporter(cfg);
     const info = await transporter.sendMail({
       from: cfg.from,
       to: params.to,
-      subject: `Your receipt ${params.receiptNumber} from ${params.restaurantName}`,
-      text: `Thank you for dining at ${params.restaurantName}. Your receipt (${params.receiptNumber}) is attached.`,
+      subject: content.subject,
+      text: content.text,
+      ...(content.html ? { html: content.html } : {}),
       attachments: [
         {
-          filename: `${params.receiptNumber}.pdf`,
+          filename: attachmentName,
           content: params.pdfBuffer,
           contentType: 'application/pdf',
         },
       ],
     });
-    return { sent: true, messageId: info.messageId };
+    const messageId = sanitizeMessageId(info?.messageId);
+    return messageId ? { sent: true, messageId } : { sent: true };
   } catch (err) {
+    // Provider details, credentials, and recipient addresses must never be logged or returned.
     return {
       sent: false,
-      reason: err instanceof Error ? err.message : 'SMTP_SEND_FAILED',
+      reason: classifySmtpFailureCode(err),
     };
   }
 }

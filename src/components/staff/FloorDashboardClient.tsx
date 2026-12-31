@@ -30,6 +30,9 @@ interface FloorOrderItem {
   id: string;
   itemNameSnapshot: string;
   quantity: number;
+  voidedQuantity?: number;
+  voidStatus?: 'ACTIVE' | 'PARTIALLY_VOIDED' | 'VOIDED';
+  voidReasons?: string[];
 }
 
 interface FloorOrder {
@@ -384,14 +387,26 @@ export function FloorDashboardClient({
       </div>
 
       <div className="flex flex-wrap gap-1.5">
-        {order.items.map((item) => (
-          <span
-            key={item.id}
-            className="rounded-md bg-[#f4f4f5] px-2 py-0.5 text-xs text-[#525252]"
-          >
-            {item.quantity}× {item.itemNameSnapshot}
-          </span>
-        ))}
+        {order.items.map((item) => {
+          const voidedQty = item.voidedQuantity ?? 0;
+          const voidStatus = item.voidStatus ?? 'ACTIVE';
+          return (
+            <span
+              key={item.id}
+              className={`rounded-md px-2 py-0.5 text-xs ${
+                voidStatus === 'VOIDED'
+                  ? 'bg-red-50 text-red-700 line-through'
+                  : voidStatus === 'PARTIALLY_VOIDED'
+                  ? 'bg-amber-50 text-amber-800'
+                  : 'bg-[#f4f4f5] text-[#525252]'
+              }`}
+              title={item.voidReasons?.join('; ') || undefined}
+            >
+              {item.quantity}× {item.itemNameSnapshot}
+              {voidedQty > 0 ? ` (${voidedQty} voided)` : ''}
+            </span>
+          );
+        })}
       </div>
 
       <div className="flex flex-wrap gap-2 pt-1">

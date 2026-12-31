@@ -76,6 +76,7 @@ export const restaurantSettingsSchema = z.object({
       menuItemIds: z.array(z.string().uuid()).max(100).optional(),
       categoryIds: z.array(z.string().uuid()).max(100).optional(),
       requiresCustomer: z.boolean().optional(),
+      requiresPromoCode: z.boolean().optional(),
     }).refine(rule => rule.type !== 'PERCENTAGE' || rule.value <= 100, {
       message: 'Percentage discounts cannot exceed 100%',
       path: ['value'],
@@ -120,6 +121,7 @@ export const pricingRulesUpdateSchema = z.object({
     menuItemIds: z.array(z.string().uuid()).max(100).optional(),
     categoryIds: z.array(z.string().uuid()).max(100).optional(),
     requiresCustomer: z.boolean().optional(),
+    requiresPromoCode: z.boolean().optional(),
   }).refine(rule => rule.type !== 'PERCENTAGE' || rule.value <= 100, {
     message: 'Percentage discounts cannot exceed 100%',
     path: ['value'],
@@ -130,6 +132,61 @@ export const pricingRulesUpdateSchema = z.object({
     message: 'Discount end time must be after its start time',
     path: ['endsAt'],
   })).max(20),
+});
+
+export const promoCodeStringSchema = z
+  .string()
+  .trim()
+  .transform((val) => val.toUpperCase())
+  .refine((val) => /^[A-Z0-9_-]{3,40}$/.test(val), {
+    message: 'Promo code must be 3–40 characters using letters, numbers, hyphens, or underscores.',
+  });
+
+export const promoCodeCreateSchema = z
+  .object({
+    code: promoCodeStringSchema,
+    discountRuleId: z.string().trim().min(1, 'Linked discount rule is required').max(80),
+    status: z.enum(['ACTIVE', 'PAUSED', 'EXPIRED']).optional().default('ACTIVE'),
+    globalUsageLimit: z.coerce.number().int().positive().max(1_000_000).nullable().optional(),
+    perCustomerUsageLimit: z.coerce.number().int().positive().max(10_000).nullable().optional(),
+    startsAt: z.string().datetime({ offset: true }).nullable().optional(),
+    endsAt: z.string().datetime({ offset: true }).nullable().optional(),
+    minimumSubtotalPaise: z.coerce.number().int().nonnegative().max(100_000_000).nullable().optional(),
+    requiresCustomer: z.boolean().optional().default(false),
+  })
+  .refine((data) => !data.startsAt || !data.endsAt || new Date(data.endsAt) > new Date(data.startsAt), {
+    message: 'Promo end time must be after its start time.',
+    path: ['endsAt'],
+  });
+
+export const promoCodeUpdateSchema = z
+  .object({
+    discountRuleId: z.string().trim().min(1).max(80).optional(),
+    status: z.enum(['ACTIVE', 'PAUSED', 'EXPIRED']).optional(),
+    globalUsageLimit: z.coerce.number().int().positive().max(1_000_000).nullable().optional(),
+    perCustomerUsageLimit: z.coerce.number().int().positive().max(10_000).nullable().optional(),
+    startsAt: z.string().datetime({ offset: true }).nullable().optional(),
+    endsAt: z.string().datetime({ offset: true }).nullable().optional(),
+    minimumSubtotalPaise: z.coerce.number().int().nonnegative().max(100_000_000).nullable().optional(),
+    requiresCustomer: z.boolean().optional(),
+  })
+  .refine(
+    (data) => !data.startsAt || !data.endsAt || new Date(data.endsAt) > new Date(data.startsAt),
+    {
+      message: 'Promo end time must be after its start time.',
+      path: ['endsAt'],
+    }
+  );
+
+export const promoCodeValidateSchema = z.object({
+  code: z.string().trim().min(1, 'Enter a promo code.').max(40),
+  items: z.array(
+    z.object({
+      menuItemId: z.string().uuid('Valid menu item required'),
+      quantity: z.coerce.number().int().min(1).max(50),
+      customizationIds: z.array(z.string().uuid()).default([]),
+    })
+  ).min(1, 'Add items to your cart before applying a promo code.').max(50),
 });
 
 export const staffInviteSchema = z
@@ -204,6 +261,7 @@ export const placeOrderSchema = z.object({
   specialInstructions: z.string().trim().max(500).optional(),
   paymentMethod: z.enum(['CASH', 'UPI']).default('CASH'),
   idempotencyKey: idempotencyKeySchema.optional(),
+  promoCode: z.string().trim().max(40).optional(),
 });
 
 export const updateOrderStatusSchema = z.object({
@@ -522,6 +580,7 @@ export const staffAuditLogActions = [
   'SUPPORT_REQUEST_RESPONDED',
   'TABLE_CREATED',
   'TABLE_QR_REGENERATED',
+  'TABLE_QR_REVOKED',
   'TABLE_SESSION_CLOSED',
   'TABLE_SESSION_TRANSFERRED',
   'TABLE_UPDATED',
@@ -561,5 +620,12 @@ export const staffAuditLogQuerySchema = z
     message: 'From date must be on or before to date',
     path: ['from'],
   });
+
+export const receiptEmailRequestSchema = z
+  .object({
+    idempotencyKey: z.string().trim().min(8).max(128).optional(),
+    restaurantId: z.string().uuid('Valid restaurant ID required').optional(),
+  })
+  .strict();
 
 export type StaffAuditLogQuery = z.infer<typeof staffAuditLogQuerySchema>;

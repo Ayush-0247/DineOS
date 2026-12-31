@@ -16,6 +16,7 @@ import {
 } from '@/lib/supabase/mappers';
 import { createTableSchema, updateTableSchema } from '@/lib/validations/schemas';
 import { isRestaurantOpen } from '@/services/restaurants/opening-hours';
+import { stripPromoOnlyRulesForCustomer } from '@/services/orders/promo-codes';
 import type {
   DbOrderRow,
   DbRestaurantRow,
@@ -215,6 +216,7 @@ export async function updateTable(
         updated_at: new Date().toISOString(),
       })
       .eq('id', existing.id)
+      .eq('restaurant_id', actor.restaurantId)
       .select('*')
       .single<DbRestaurantTableRow>(),
     'updateTable'
@@ -237,49 +239,53 @@ export async function updateTable(
   return mapTable(updatedRow);
 }
 
+const MAX_QR_TOKEN_COLLISION_RETRIES = 5;
+
 export async function regenerateTableQrToken(
   actor: ActiveMembershipContext,
   tableId: string,
   ipAddress?: string | null
 ) {
   const db = requireSupabaseDb();
-  const existingRow = unwrapMaybe(
-    await db
-      .from('restaurant_tables')
-      .select('*')
-      .eq('id', tableId)
-      .eq('restaurant_id', actor.restaurantId)
-      .maybeSingle<DbRestaurantTableRow>(),
-    'findTableForQrRegen'
-  );
 
-  if (!existingRow) throw new DomainError('Table not found.', 404);
-  const existing = mapTable(existingRow);
+  for (let attempt = 0; attempt < MAX_QR_TOKEN_COLLISION_RETRIES; attempt += 1) {
+    const nextToken = generateSecureToken(32);
+    const result = await db.rpc('rpc_rotate_table_qr_token', {
+      p_restaurant_id: actor.restaurantId,
+      p_actor_user_id: actor.userId,
+      p_actor_member_id: actor.memberId,
+      p_table_id: tableId,
+      p_new_qr_token: nextToken,
+      p_ip_address: ipAddress ?? null,
+    });
 
-  const nextToken = generateSecureToken(32);
+    if (result.error?.code === '23505') {
+      continue;
+    }
+
+    const updatedRow = unwrapData<DbRestaurantTableRow>(result, 'rpc_rotate_table_qr_token');
+    return mapTable(updatedRow);
+  }
+
+  throw new DomainError('Unable to generate a unique QR token. Please try again.', 503);
+}
+
+export async function revokeTableQrToken(
+  actor: ActiveMembershipContext,
+  tableId: string,
+  ipAddress?: string | null
+) {
+  const db = requireSupabaseDb();
 
   const updatedRow = unwrapData<DbRestaurantTableRow>(
-    await db
-      .from('restaurant_tables')
-      .update({ qr_token: nextToken, updated_at: new Date().toISOString() })
-      .eq('id', existing.id)
-      .select('*')
-      .single<DbRestaurantTableRow>(),
-    'regenerateTableQrToken'
-  );
-
-  unwrapVoid(
-    await db.from('staff_audit_logs').insert({
-      restaurant_id: actor.restaurantId,
-      actor_user_id: actor.userId,
-      actor_member_id: actor.memberId,
-      action: 'TABLE_QR_REGENERATED',
-      entity_type: 'restaurant_table',
-      entity_id: existing.id,
-      metadata: { tableNumber: existing.tableNumber },
-      ip_address: ipAddress ?? null,
+    await db.rpc('rpc_revoke_table_qr_token', {
+      p_restaurant_id: actor.restaurantId,
+      p_actor_user_id: actor.userId,
+      p_actor_member_id: actor.memberId,
+      p_table_id: tableId,
+      p_ip_address: ipAddress ?? null,
     }),
-    'regenerateTableQrTokenAudit'
+    'rpc_revoke_table_qr_token'
   );
 
   return mapTable(updatedRow);
@@ -315,6 +321,10 @@ export async function resolveTableQrAndJoinSession(params: {
   };
   participantId: string;
 }> {
+  if (!params.restaurantSlug?.trim() || !params.qrToken?.trim()) {
+    throw new DomainError('Invalid or inactive table QR code.', 404);
+  }
+
   const db = requireSupabaseDb();
 
   const restaurantRow = unwrapMaybe(
@@ -327,7 +337,7 @@ export async function resolveTableQrAndJoinSession(params: {
   );
 
   if (!restaurantRow || !restaurantRow.is_active) {
-    throw new DomainError('Invalid QR code or restaurant is currently unavailable.', 404);
+    throw new DomainError('Invalid or inactive table QR code.', 404);
   }
 
   const tableRow = unwrapMaybe(
@@ -336,15 +346,13 @@ export async function resolveTableQrAndJoinSession(params: {
       .select('*')
       .eq('restaurant_id', restaurantRow.id)
       .eq('qr_token', params.qrToken)
+      .is('qr_revoked_at', null)
       .maybeSingle<DbRestaurantTableRow>(),
     'resolveQrTable'
   );
 
-  if (!tableRow) {
-    throw new DomainError('Invalid QR code or restaurant is currently unavailable.', 404);
-  }
-  if (!tableRow.is_active) {
-    throw new DomainError('This table is currently deactivated. Please ask staff for assistance.', 410);
+  if (!tableRow || !tableRow.is_active || tableRow.qr_revoked_at || !tableRow.qr_token) {
+    throw new DomainError('Invalid or inactive table QR code.', 404);
   }
 
   const restaurant = mapRestaurant(restaurantRow);
@@ -362,8 +370,8 @@ export async function resolveTableQrAndJoinSession(params: {
     participant: DbTableSessionParticipantRow;
   }>(
     await db.rpc('rpc_resolve_table_qr_session', {
-      p_restaurant_id: restaurant.id,
-      p_table_id: table.id,
+      p_restaurant_slug: restaurant.slug,
+      p_qr_token: params.qrToken,
       p_customer_id: identityCustomerId,
       p_guest_session_id: identityGuestId,
       p_display_name: params.displayName || 'Diner',
@@ -538,7 +546,7 @@ export async function getValidatedDiningContext() {
       currency: restaurant.currency,
       languageConfig: restaurant.languageConfig,
       isOpen: isRestaurantOpen(restaurant.openingHours, restaurant.timezone),
-      taxConfig: restaurant.taxConfig,
+      taxConfig: stripPromoOnlyRulesForCustomer(restaurant.taxConfig),
       paymentConfig: {
         allowCash: restaurant.paymentConfig.allowCash,
         allowOnline: restaurant.paymentConfig.allowOnline,

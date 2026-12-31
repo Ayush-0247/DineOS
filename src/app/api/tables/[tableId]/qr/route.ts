@@ -35,6 +35,13 @@ export async function GET(
     }
 
     const table = mapTable(tableRow);
+    if (table.qrRevokedAt || !table.qrToken) {
+      return NextResponse.json(
+        { error: 'QR code is revoked for this table. Regenerate a new token to download.' },
+        { status: 409 }
+      );
+    }
+
     const origin = getAppOrigin(request);
     const targetUrl = buildTableQrUrl(origin, actor.restaurantSlug, table.qrToken);
     const safeName = table.tableNumber.replace(/[^a-zA-Z0-9_-]/g, '_');

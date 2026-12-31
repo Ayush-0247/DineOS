@@ -93,6 +93,7 @@ export async function GET(request: Request) {
         serviceChargePaise: o.serviceChargePaise,
         discountAmountPaise: o.discountAmountPaise,
         totalAmountPaise: o.totalAmountPaise,
+        pricingSnapshot: o.pricingSnapshot ?? {},
         paymentStatus: o.paymentStatus,
         preferredPaymentMethod: o.preferredPaymentMethod,
         specialInstructions: o.specialInstructions,
@@ -115,19 +116,39 @@ export async function GET(request: Request) {
     const paged = filtered.slice((page - 1) * pageSize, page * pageSize);
 
     const pagedIds = paged.map((o) => o.id);
-    const itemRows =
+    const [itemRows, voidRowsRes] =
       pagedIds.length > 0
-        ? unwrapList(
-            await db.from('order_items').select('*').in('order_id', pagedIds).returns<DbOrderItemRow[]>(),
-            'adminOrdersItems'
-          )
-        : [];
+        ? await Promise.all([
+            db
+              .from('order_items')
+              .select('*')
+              .in('order_id', pagedIds)
+              .returns<DbOrderItemRow[]>(),
+            db
+              .from('order_item_voids')
+              .select('order_item_id, reason')
+              .eq('restaurant_id', actor.restaurantId)
+              .in('order_id', pagedIds),
+          ])
+        : [{ data: [], error: null }, { data: [], error: null }];
+
+    const items = unwrapList(itemRows, 'adminOrdersItems') as DbOrderItemRow[];
+    const voidReasonsByItem = new Map<string, string[]>();
+    if (!voidRowsRes.error && Array.isArray(voidRowsRes.data)) {
+      for (const row of voidRowsRes.data as Array<{ order_item_id: string; reason: string }>) {
+        const list = voidReasonsByItem.get(row.order_item_id) ?? [];
+        if (!list.includes(row.reason)) list.push(row.reason);
+        voidReasonsByItem.set(row.order_item_id, list);
+      }
+    }
 
     const itemsByOrder = new Map<string, OrderItemModel[]>();
-    for (const item of itemRows) {
+    for (const item of items) {
       const mapped = mapOrderItem(item);
+      const voidReasons = voidReasonsByItem.get(mapped.id);
+      const enriched = voidReasons?.length ? { ...mapped, voidReasons } : mapped;
       const arr = itemsByOrder.get(mapped.orderId) ?? [];
-      arr.push(mapped);
+      arr.push(enriched);
       itemsByOrder.set(mapped.orderId, arr);
     }
 

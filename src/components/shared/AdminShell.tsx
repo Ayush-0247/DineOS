@@ -22,6 +22,7 @@ import {
   ShoppingBag,
   Star,
   Table2,
+  Tag,
   CalendarDays,
   CalendarClock,
   Clock3,
@@ -42,6 +43,7 @@ interface NavItem {
 const ADMIN_NAV: NavItem[] = [
   { href: '/admin', label: 'Overview', icon: LayoutDashboard },
   { href: '/admin/orders', label: 'Orders', icon: ShoppingBag },
+  { href: '/admin/promo-codes', label: 'Promo codes', icon: Tag },
   { href: '/admin/menu', label: 'Menu items', icon: Utensils },
   { href: '/admin/categories', label: 'Categories', icon: FolderKanban },
   { href: '/admin/tables', label: 'Tables', icon: Table2 },

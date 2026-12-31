@@ -221,7 +221,11 @@ export async function generateReceiptPdfBuffer(params: {
     );
   }
   if (snapshot.financials.discountPaise > 0) {
-    drawSummaryRow('Discount', -snapshot.financials.discountPaise);
+    const promoCode = snapshot.financials.promotion?.code;
+    drawSummaryRow(
+      promoCode ? `Discount (${promoCode})` : 'Discount',
+      -snapshot.financials.discountPaise
+    );
   }
   drawSummaryRow('Total Payable', snapshot.financials.totalPaise, true);
   drawSummaryRow('Amount Paid', snapshot.financials.paidPaise);

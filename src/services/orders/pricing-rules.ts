@@ -13,6 +13,20 @@ export type DiscountRule = {
   menuItemIds?: string[];
   categoryIds?: string[];
   requiresCustomer?: boolean;
+  /** When true, rule is never auto-applied and can only be triggered via a linked promo code. */
+  requiresPromoCode?: boolean;
+};
+
+export type PromoRedemptionSnapshot = {
+  promoCodeId: string;
+  code: string;
+  discountRuleId: string;
+  discountRuleLabel: string;
+  discountType: 'PERCENTAGE' | 'FIXED';
+  discountValue: number;
+  discountAmountPaise: number;
+  minimumSubtotalPaise?: number | null;
+  requiresCustomer: boolean;
 };
 
 export type PricingRuleSnapshot = {
@@ -28,6 +42,7 @@ export type PricingRuleSnapshot = {
     value: number;
     amountPaise: number;
   };
+  promo?: PromoRedemptionSnapshot | null;
   rounding: 'NEAREST_PAISE';
 };
 
@@ -48,6 +63,17 @@ export type ConfigurablePricingInput = {
   };
   customerId?: string | null;
   now?: Date;
+  /**
+   * Optional explicit discount rule selected via a validated promo code.
+   * When provided, only this rule is evaluated (preventing stacking with automatic rules).
+   */
+  promoSelection?: {
+    promoCodeId: string;
+    code: string;
+    rule: DiscountRule;
+    minimumSubtotalPaise?: number | null;
+    requiresCustomer?: boolean;
+  } | null;
 };
 
 export type ConfigurablePricingResult = {
@@ -63,8 +89,14 @@ function roundPaise(value: number): number {
   return Math.round(value);
 }
 
-function isRuleEligible(rule: DiscountRule, input: ConfigurablePricingInput, subtotal: number): boolean {
+export function isDiscountRuleEligible(
+  rule: DiscountRule,
+  input: Pick<ConfigurablePricingInput, 'lines' | 'customerId' | 'now'>,
+  subtotal: number,
+  options?: { allowPromoOnly?: boolean }
+): boolean {
   if (!rule.enabled || !rule.id.trim() || !rule.label.trim()) return false;
+  if (rule.requiresPromoCode && !options?.allowPromoOnly) return false;
   if (!Number.isFinite(rule.value) || rule.value <= 0) return false;
   if (rule.type === 'PERCENTAGE' && rule.value > 100) return false;
   if (rule.type === 'FIXED' && !Number.isInteger(rule.value)) return false;
@@ -86,7 +118,8 @@ function isRuleEligible(rule: DiscountRule, input: ConfigurablePricingInput, sub
 }
 
 /**
- * Applies at most one eligible discount (highest priority, stable ID tie-break).
+ * Applies at most one eligible discount (either the explicit validated promo code's
+ * linked rule, or the highest priority automatic rule with stable ID tie-break).
  * All amounts are integer paise and rounded once using Math.round.
  * Tax is calculated on the post-discount base. Service charge can be calculated
  * on either the original subtotal or the discounted base, as configured.
@@ -97,10 +130,13 @@ export function calculateConfigurableOrderPricing(input: ConfigurablePricingInpu
     return sum + Math.max(0, line.basePricePaise + customDelta) * line.quantity;
   }, 0);
 
-  const eligible = (input.taxConfig.discountRules ?? [])
-    .filter(rule => isRuleEligible(rule, input, subtotalPaise))
-    .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
-  const selected = eligible[0] ?? null;
+  const selected = input.promoSelection
+    ? (isDiscountRuleEligible(input.promoSelection.rule, input, subtotalPaise, { allowPromoOnly: true })
+        ? input.promoSelection.rule
+        : null)
+    : ((input.taxConfig.discountRules ?? [])
+        .filter(rule => isDiscountRuleEligible(rule, input, subtotalPaise))
+        .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id))[0] ?? null);
   const selectedLines = selected && ((selected.menuItemIds?.length ?? 0) > 0 || (selected.categoryIds?.length ?? 0) > 0)
     ? input.lines.filter(line =>
         (line.menuItemId && selected.menuItemIds?.includes(line.menuItemId)) ||
@@ -130,6 +166,21 @@ export function calculateConfigurableOrderPricing(input: ConfigurablePricingInpu
     ? discountedBase + serviceChargePaise
     : discountedBase + taxAmountPaise + serviceChargePaise;
 
+  const promoSnapshot: PromoRedemptionSnapshot | null =
+    selected && input.promoSelection
+      ? {
+          promoCodeId: input.promoSelection.promoCodeId,
+          code: input.promoSelection.code,
+          discountRuleId: selected.id,
+          discountRuleLabel: selected.label,
+          discountType: selected.type,
+          discountValue: selected.value,
+          discountAmountPaise,
+          minimumSubtotalPaise: input.promoSelection.minimumSubtotalPaise ?? null,
+          requiresCustomer: Boolean(input.promoSelection.requiresCustomer || selected.requiresCustomer),
+        }
+      : null;
+
   return {
     subtotalPaise,
     discountAmountPaise,
@@ -145,6 +196,7 @@ export function calculateConfigurableOrderPricing(input: ConfigurablePricingInpu
         value: selected.value,
         amountPaise: discountAmountPaise,
       } : null,
+      ...(promoSnapshot ? { promo: promoSnapshot } : {}),
       rounding: 'NEAREST_PAISE',
     },
   };

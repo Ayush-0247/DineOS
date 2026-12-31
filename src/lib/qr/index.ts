@@ -33,12 +33,13 @@ export async function generateAllTablesQrZipBuffer(params: {
   restaurantName: string;
   restaurantSlug: string;
   appOrigin: string;
-  tables: Array<{ tableNumber: string; qrToken: string; section?: string | null }>;
+  tables: Array<{ tableNumber: string; qrToken: string | null; section?: string | null }>;
 }): Promise<Buffer> {
   const zip = new JSZip();
   const folder = zip.folder(`${params.restaurantSlug}-qr-codes`) ?? zip;
 
   for (const table of params.tables) {
+    if (!table.qrToken || !table.qrToken.trim()) continue;
     const safeName = table.tableNumber.replace(/[^a-zA-Z0-9_-]/g, '_');
     const url = `${params.appOrigin.replace(/\/$/, '')}/r/${params.restaurantSlug}/table/${table.qrToken}`;
     const [png, svg] = await Promise.all([
@@ -56,8 +57,12 @@ export async function generatePrintableQrStickerSheetPdf(params: {
   restaurantName: string;
   restaurantSlug: string;
   appOrigin: string;
-  tables: Array<{ tableNumber: string; qrToken: string; section?: string | null; capacity: number }>;
+  tables: Array<{ tableNumber: string; qrToken: string | null; section?: string | null; capacity: number }>;
 }): Promise<Buffer> {
+  const printableTables = params.tables.filter(
+    (table): table is typeof table & { qrToken: string } =>
+      typeof table.qrToken === 'string' && table.qrToken.trim().length > 0
+  );
   const pdf = await PDFDocument.create();
   const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const fontRegular = await pdf.embedFont(StandardFonts.Helvetica);
@@ -73,9 +78,9 @@ export async function generatePrintableQrStickerSheetPdf(params: {
   const cardH = (pageHeight - marginY * 2 - gapY * 2) / 3;
 
   const perPage = 6;
-  for (let i = 0; i < params.tables.length; i += perPage) {
+  for (let i = 0; i < printableTables.length; i += perPage) {
     const page = pdf.addPage([pageWidth, pageHeight]);
-    const slice = params.tables.slice(i, i + perPage);
+    const slice = printableTables.slice(i, i + perPage);
 
     for (let idx = 0; idx < slice.length; idx++) {
       const table = slice[idx];
@@ -146,7 +151,7 @@ export async function generatePrintableQrStickerSheetPdf(params: {
     }
   }
 
-  if (params.tables.length === 0) {
+  if (printableTables.length === 0) {
     const page = pdf.addPage([pageWidth, pageHeight]);
     page.drawText(`${params.restaurantName} — No active tables configured`, {
       x: 48,

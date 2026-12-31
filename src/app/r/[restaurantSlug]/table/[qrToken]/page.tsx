@@ -39,27 +39,26 @@ export default async function RestaurantTableQrPage({
     'qrPageRestaurant'
   );
 
-  const tableRow = restaurantRow
+  const tableRow = restaurantRow && qrToken.trim()
     ? unwrapMaybe(
         await db
           .from('restaurant_tables')
           .select('*')
           .eq('restaurant_id', restaurantRow.id)
           .eq('qr_token', qrToken)
+          .is('qr_revoked_at', null)
           .maybeSingle<DbRestaurantTableRow>(),
         'qrPageTable'
       )
     : null;
 
-  if (!restaurantRow || !restaurantRow.is_active || !tableRow || !tableRow.is_active) {
+  if (!restaurantRow || !restaurantRow.is_active || !tableRow || !tableRow.is_active || tableRow.qr_revoked_at || !tableRow.qr_token) {
     return (
       <div className="min-h-screen bg-[#f7f4ee] flex items-center justify-center px-4">
         <div className="max-w-md rounded-xl border border-[#171717]/10 bg-white p-6 text-center space-y-3">
           <AlertCircle className="mx-auto h-8 w-8 text-[#dc2626]" strokeWidth={1.75} />
           <h1 className="text-base font-medium text-[#171717]">
-            {!restaurantRow || !restaurantRow.is_active || !tableRow
-              ? 'QR code is invalid or expired'
-              : 'This table is currently unavailable'}
+            QR code is invalid or inactive
           </h1>
           <p className="text-xs text-[#525252]">
             Please ask a staff member for an updated table QR code.

@@ -2,6 +2,8 @@
 
 Thank you for considering a contribution to DineOS! Contributions of all sizes are welcome, including bug fixes, tests, documentation, accessibility improvements, and carefully scoped features.
 
+⭐ If you find DineOS useful, please consider [starring the repository](https://github.com/bhav-17/DineOS) to show your support. It’s completely optional, and we appreciate your contribution either way.
+
 ## Before you start
 
 See the [API reference](./docs/API.md) for endpoint contracts and its maintenance process.
