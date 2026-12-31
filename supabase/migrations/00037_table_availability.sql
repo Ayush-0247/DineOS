@@ -24,7 +24,6 @@ ALTER TABLE public.restaurant_tables
       AND btrim(out_of_service_reason) <> ''
       AND char_length(out_of_service_reason) <= 300
       AND availability_changed_at IS NOT NULL
-      AND availability_changed_by IS NOT NULL
     )
   );
 
@@ -187,7 +186,7 @@ BEGIN
   IF to_regclass('public.floor_bookings') IS NOT NULL THEN
     DROP TRIGGER IF EXISTS trg_floor_bookings_table_in_service ON public.floor_bookings;
     CREATE TRIGGER trg_floor_bookings_table_in_service
-      BEFORE INSERT OR UPDATE OF table_id ON public.floor_bookings
+      BEFORE INSERT OR UPDATE OF table_id, status ON public.floor_bookings
       FOR EACH ROW
       WHEN (NEW.table_id IS NOT NULL AND NEW.status IN ('PENDING', 'CONFIRMED', 'SEATED'))
       EXECUTE FUNCTION public.enforce_table_in_service();
