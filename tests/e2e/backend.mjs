@@ -288,6 +288,61 @@ function parseFilterValue(raw) {
   return raw;
 }
 
+function validateFilterExpression(column, expr) {
+  if (!column || typeof expr !== 'string' || expr.length === 0) {
+    throw new Error(`Invalid PostgREST filter expression for column "${column}": "${expr}"`);
+  }
+  if (expr.startsWith('not.')) {
+    return validateFilterExpression(column, expr.slice(4));
+  }
+  if (
+    expr.startsWith('eq.') ||
+    expr.startsWith('neq.') ||
+    expr.startsWith('is.') ||
+    (expr.startsWith('in.(') && expr.endsWith(')')) ||
+    expr.startsWith('gt.') ||
+    expr.startsWith('gte.') ||
+    expr.startsWith('lt.') ||
+    expr.startsWith('lte.')
+  ) {
+    return;
+  }
+  throw new Error(`Unsupported PostgREST filter expression for column "${column}": "${expr}"`);
+}
+
+function validateOrExpression(expr) {
+  const parts = splitTopLevelCommas(expr);
+  if (parts.length === 0) {
+    throw new Error(`Invalid empty PostgREST or() expression: "${expr}"`);
+  }
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) {
+      throw new Error(`Invalid empty branch in PostgREST or() expression: "${expr}"`);
+    }
+    if (trimmed.startsWith('and(') && trimmed.endsWith(')')) {
+      const subs = splitTopLevelCommas(trimmed.slice(4, -1));
+      if (subs.length === 0) {
+        throw new Error(`Invalid empty PostgREST and() expression: "${trimmed}"`);
+      }
+      for (const rawSub of subs) {
+        const sub = rawSub.trim();
+        const idx = sub.indexOf('.');
+        if (idx <= 0) {
+          throw new Error(`Invalid PostgREST and() filter expression: "${sub}"`);
+        }
+        validateFilterExpression(sub.slice(0, idx), sub.slice(idx + 1));
+      }
+      continue;
+    }
+    const idx = trimmed.indexOf('.');
+    if (idx <= 0) {
+      throw new Error(`Invalid PostgREST or() filter expression: "${trimmed}"`);
+    }
+    validateFilterExpression(trimmed.slice(0, idx), trimmed.slice(idx + 1));
+  }
+}
+
 function matchSingleCondition(row, column, expr) {
   const value = row[column];
   if (expr.startsWith('not.')) {
@@ -323,7 +378,7 @@ function matchSingleCondition(row, column, expr) {
   if (expr.startsWith('lte.')) {
     return String(value ?? '') <= expr.slice(4);
   }
-  return true;
+  throw new Error(`Unsupported PostgREST filter expression for column "${column}": "${expr}"`);
 }
 
 function splitTopLevelCommas(expr) {
@@ -348,13 +403,20 @@ function matchOrExpr(row, expr) {
   return splitTopLevelCommas(expr).some((part) => {
     const trimmed = part.trim();
     if (trimmed.startsWith('and(') && trimmed.endsWith(')')) {
-      return splitTopLevelCommas(trimmed.slice(4, -1)).every((sub) => {
+      return splitTopLevelCommas(trimmed.slice(4, -1)).every((rawSub) => {
+        const sub = rawSub.trim();
         const idx = sub.indexOf('.');
-        return idx > 0 ? matchSingleCondition(row, sub.slice(0, idx), sub.slice(idx + 1)) : true;
+        if (idx <= 0) {
+          throw new Error(`Invalid PostgREST and() filter expression: "${sub}"`);
+        }
+        return matchSingleCondition(row, sub.slice(0, idx), sub.slice(idx + 1));
       });
     }
     const idx = trimmed.indexOf('.');
-    return idx > 0 ? matchSingleCondition(row, trimmed.slice(0, idx), trimmed.slice(idx + 1)) : true;
+    if (idx <= 0) {
+      throw new Error(`Invalid PostgREST or() filter expression: "${trimmed}"`);
+    }
+    return matchSingleCondition(row, trimmed.slice(0, idx), trimmed.slice(idx + 1));
   });
 }
 
@@ -364,9 +426,11 @@ function applyQuery(rows, searchParams) {
     if (['select', 'order', 'limit', 'offset', 'on_conflict'].includes(key)) continue;
     if (key === 'or') {
       const inner = val.startsWith('(') && val.endsWith(')') ? val.slice(1, -1) : val;
+      validateOrExpression(inner);
       out = out.filter((r) => matchOrExpr(r, inner));
       continue;
     }
+    validateFilterExpression(key, val);
     out = out.filter((r) => matchSingleCondition(r, key, val));
   }
   const orderParam = searchParams.get('order');
@@ -827,8 +891,21 @@ const server = createServer(async (req, res) => {
     const wantObject = Boolean(req.headers.accept?.includes('vnd.pgrst.object'));
     const prefer = String(req.headers.prefer || '');
 
+    const sendFilterError = (err) => {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[e2e backend] ${message}`);
+      res.statusCode = 400;
+      res.setHeader('content-type', 'application/json');
+      return res.end(JSON.stringify({ code: 'PGRST100', message }));
+    };
+
     if (req.method === 'GET' || req.method === 'HEAD') {
-      const matched = applyQuery(rows, url.searchParams);
+      let matched;
+      try {
+        matched = applyQuery(rows, url.searchParams);
+      } catch (err) {
+        return sendFilterError(err);
+      }
       if (prefer.includes('count=exact')) {
         res.setHeader('content-range', matched.length ? `0-${matched.length - 1}/${matched.length}` : '*/0');
       }
@@ -864,7 +941,12 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'PATCH') {
-      const matched = applyQuery(rows, url.searchParams);
+      let matched;
+      try {
+        matched = applyQuery(rows, url.searchParams);
+      } catch (err) {
+        return sendFilterError(err);
+      }
       for (const row of matched) Object.assign(row, payload);
       if (wantObject && matched.length === 0) {
         res.statusCode = 406;
@@ -876,7 +958,12 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'DELETE') {
-      const matched = applyQuery(rows, url.searchParams);
+      let matched;
+      try {
+        matched = applyQuery(rows, url.searchParams);
+      } catch (err) {
+        return sendFilterError(err);
+      }
       const matchedIds = new Set(matched);
       db.tables[tableName] = rows.filter((r) => !matchedIds.has(r));
       res.setHeader('content-type', 'application/json');

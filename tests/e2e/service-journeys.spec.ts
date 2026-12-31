@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import {
+  E2E_BACKEND_URL,
   getBackendState,
   joinTableViaQr,
   loginStaffViaPin,
@@ -275,4 +276,44 @@ test('customer submits complaint feedback on served order and triggers manager a
     await waiterContext.close();
     await managerContext.close();
   }
+});
+
+test('E2E backend rejects unsupported or malformed PostgREST filters instead of broadening results', async () => {
+  // Direct unsupported operator on GET must fail with 400 (never match all rows)
+  const ilikeRes = await fetch(`${E2E_BACKEND_URL}/rest/v1/orders?restaurant_id=ilike.*`);
+  expect(ilikeRes.status).toBe(400);
+  expect((await ilikeRes.json()).message).toMatch(/Unsupported PostgREST filter expression/i);
+
+  // Negated unsupported operator must also fail loudly
+  const notIlikeRes = await fetch(`${E2E_BACKEND_URL}/rest/v1/orders?restaurant_id=not.ilike.*`);
+  expect(notIlikeRes.status).toBe(400);
+  expect((await notIlikeRes.json()).message).toMatch(/Unsupported PostgREST filter expression/i);
+
+  // Unsupported operator must fail even when the table is empty
+  const emptyTableRes = await fetch(`${E2E_BACKEND_URL}/rest/v1/alerts?restaurant_id=cs.{foo}`);
+  expect(emptyTableRes.status).toBe(400);
+  expect((await emptyTableRes.json()).message).toMatch(/Unsupported PostgREST filter expression/i);
+
+  // Malformed or() and and() branches must fail loudly rather than defaulting to true
+  const badOrRes = await fetch(`${E2E_BACKEND_URL}/rest/v1/orders?or=(malformed)`);
+  expect(badOrRes.status).toBe(400);
+  const badAndRes = await fetch(`${E2E_BACKEND_URL}/rest/v1/orders?or=(and(restaurant_id.eq.${TENANTS.a.id},badclause))`);
+  expect(badAndRes.status).toBe(400);
+
+  // Unsupported operator on PATCH must fail without mutating any tenant rows
+  const patchRes = await fetch(`${E2E_BACKEND_URL}/rest/v1/orders?restaurant_id=ilike.*`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ special_instructions: 'SHOULD_NOT_APPLY' }),
+  });
+  expect(patchRes.status).toBe(400);
+
+  // Unsupported operator on DELETE must fail without deleting any tenant rows
+  const deleteRes = await fetch(`${E2E_BACKEND_URL}/rest/v1/orders?restaurant_id=ilike.*`, {
+    method: 'DELETE',
+  });
+  expect(deleteRes.status).toBe(400);
+
+  const state = await getBackendState();
+  expect(state.tables.orders.some((o) => o.id === TENANTS.b.orderId)).toBe(true);
 });
