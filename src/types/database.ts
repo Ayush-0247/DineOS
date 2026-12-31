@@ -24,6 +24,7 @@ export type PaymentStatus =
   | 'PARTIALLY_REFUNDED';
 export type RefundStatus = 'PENDING' | 'PROCESSED' | 'FAILED';
 export type DocumentType = 'ORDER_CONFIRMATION' | 'PAYMENT_RECEIPT' | 'GST_TAX_INVOICE';
+export type ReceiptEmailDeliveryStatus = 'PENDING' | 'SENT' | 'FAILED';
 export type SplitType = 'EQUAL' | 'ITEM_BASED' | 'CUSTOM';
 export type BillSplitStatus = 'OPEN' | 'PARTIALLY_PAID' | 'SETTLED' | 'CANCELLED';
 export type AlertType =
@@ -511,6 +512,23 @@ export interface DbReceiptRow {
   snapshot_data: ReceiptSnapshotData;
   storage_path: string | null;
   generated_at: string;
+}
+
+export interface DbReceiptEmailDeliveryRow {
+  id: string;
+  restaurant_id: string;
+  order_id: string;
+  receipt_id: string;
+  customer_id: string;
+  status: ReceiptEmailDeliveryStatus;
+  failure_code: string | null;
+  idempotency_key: string;
+  provider_message_id: string | null;
+  is_resend: boolean;
+  requested_at: string;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface DbIngredientRow {
@@ -1036,6 +1054,17 @@ export interface ReceiptModel {
   snapshotData: ReceiptSnapshotData;
   storagePath: string | null;
   generatedAt: string;
+}
+
+export interface ReceiptEmailDeliveryRecord {
+  id: string;
+  status: ReceiptEmailDeliveryStatus;
+  failureCode: string | null;
+  failureMessage: string | null;
+  isResend: boolean;
+  requestedAt: string;
+  completedAt: string | null;
+  retryable: boolean;
 }
 
 export interface IngredientModel {

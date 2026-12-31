@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, BellRing, CheckCircle2, Clock, Receipt, XCircle } from 'lucide-react';
 import { Badge, Button, Card, EmptyState, Spinner } from '@/components/ui/primitives';
 import { OrderSupportCard } from '@/components/customer/OrderSupportCard';
+import { ReceiptEmailCard } from '@/components/customer/ReceiptEmailCard';
 import { useCart, type CartItem } from '@/contexts/CartContext';
 import { useToast } from '@/components/ui/Toast';
 import { useLocale } from '@/contexts/LocaleContext';
@@ -361,6 +362,8 @@ if (sequence === requestSequence.current) {
       </Card>
 
       <OrderSupportCard orderId={order.id} orderStatus={order.status} />
+
+      <ReceiptEmailCard orderId={order.id} />
 
       <div className="grid gap-6 lg:grid-cols-12">
         <Card className="lg:col-span-7 p-5 space-y-4">

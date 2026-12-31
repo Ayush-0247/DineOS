@@ -13,6 +13,8 @@ GET customer/orders/[orderId]|Get order detail|orderId|{order}|Customer or dinin
 POST customer/orders/[orderId]/cancel|Cancel an eligible order|orderId|{order}|Customer or dining context
 GET customer/orders/[orderId]/support-requests|List order issue reports|orderId|{requests, reportableCategories}|Customer or dining context
 POST customer/orders/[orderId]/support-requests|Report a problem with an order|createSupportRequest|{id, replayed} (201, or 200 when replayed)|Customer or dining context
+GET customer/orders/[orderId]/receipt-email|Get receipt email delivery status|orderId; restaurantId optional|{eligible, verifiedEmail, verifiedEmailMasked, canSend, cooldownRemainingSeconds, latestDelivery, deliveries}|Authenticated order owner
+POST customer/orders/[orderId]/receipt-email|Send or resend receipt email to verified account email|{idempotencyKey?, restaurantId?}|{delivery, replayed, deduplicated, verifiedEmailMasked, cooldownRemainingSeconds} (201, 200 replay/cooldown, 202 pending, 503 retryable failure)|Authenticated order owner (verified email)
 GET customer/profile|Read customer profile|—|{profile}|Customer account
 PATCH customer/profile|Update customer profile|customerProfileUpdate|{profile}|Customer account
 GET customer/requests|List table requests|—|{requests}|Dining context

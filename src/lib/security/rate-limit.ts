@@ -46,6 +46,8 @@ export const RATE_LIMIT_POLICIES = {
   qrJoin: { name: 'table:qr-join', limit: 60, windowSeconds: 300 },
   customerRequest: { name: 'customer:request', limit: 12, windowSeconds: 300 },
   supportRequest: { name: 'customer:support-request', limit: 6, windowSeconds: 600 },
+  receiptEmailOrder: { name: 'customer:receipt-email-order', limit: 3, windowSeconds: 600 },
+  receiptEmailCustomer: { name: 'customer:receipt-email-user', limit: 10, windowSeconds: 3600 },
   placeOrder: { name: 'orders:place', limit: 20, windowSeconds: 300 },
   promoValidate: { name: 'orders:promo-validate', limit: 20, windowSeconds: 300 },
   paymentCreateOrder: { name: 'payments:create-order', limit: 20, windowSeconds: 300 },

@@ -621,4 +621,11 @@ export const staffAuditLogQuerySchema = z
     path: ['from'],
   });
 
+export const receiptEmailRequestSchema = z
+  .object({
+    idempotencyKey: z.string().trim().min(8).max(128).optional(),
+    restaurantId: z.string().uuid('Valid restaurant ID required').optional(),
+  })
+  .strict();
+
 export type StaffAuditLogQuery = z.infer<typeof staffAuditLogQuerySchema>;
