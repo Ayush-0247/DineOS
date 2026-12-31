@@ -276,4 +276,38 @@ describe('00037_table_availability (PGlite)', () => {
 
     await setAvailability(tenantB, 'IN_SERVICE', null);
   });
-});
+
+    it('blocks moving an active session onto an out of service table', async () => {
+      const spareTable = await one(
+        db,
+        `INSERT INTO public.restaurant_tables
+           (restaurant_id, table_number, section, capacity, qr_token, is_active)
+         VALUES ($1, 'T-b-spare', 'Main', 4, $2, true)
+         RETURNING id`,
+        [tenantB.restaurantId, `tok_b_spare_${randomUUID().replaceAll('-', '')}`]
+      );
+      const session = await one(
+        db,
+        `INSERT INTO public.table_sessions (restaurant_id, table_id, status)
+         VALUES ($1, $2, 'ACTIVE') RETURNING id, table_id`,
+        [tenantB.restaurantId, spareTable.id]
+      );
+      expect(session.table_id).toBe(spareTable.id);
+  
+      await setAvailability(tenantB, 'OUT_OF_SERVICE', 'Deep cleaning');
+  
+      await expect(
+        rows(db, `UPDATE public.table_sessions SET table_id = $1 WHERE id = $2`, [
+          tenantB.tableId,
+          session.id,
+        ])
+      ).rejects.toThrow(/temporarily out of service/);
+  
+      const after = await one(db, 'SELECT table_id FROM public.table_sessions WHERE id = $1', [
+        session.id,
+      ]);
+      expect(after.table_id).toBe(spareTable.id);
+  
+      await setAvailability(tenantB, 'IN_SERVICE', null);
+    });
+  });
