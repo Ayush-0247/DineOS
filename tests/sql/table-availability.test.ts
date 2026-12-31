@@ -310,4 +310,28 @@ describe('00037_table_availability (PGlite)', () => {
   
       await setAvailability(tenantB, 'IN_SERVICE', null);
     });
+  
+  it('blocks reactivating a booking by changing only its status', async () => {
+    await setAvailability(tenantB, 'OUT_OF_SERVICE', 'Deep cleaning');
+    const booking = await one(
+      db,
+      `INSERT INTO public.floor_bookings
+         (restaurant_id, table_id, customer_name, customer_phone, party_size, booking_date, booking_time, status)
+       VALUES ($1, $2, 'Guest B', '9999999998', 2, CURRENT_DATE + 1, '19:00', 'CANCELLED')
+       RETURNING id, status`,
+      [tenantB.restaurantId, tenantB.tableId]
+    );
+    expect(booking.status).toBe('CANCELLED');
+
+    await expect(
+      rows(db, `UPDATE public.floor_bookings SET status = 'PENDING' WHERE id = $1`, [booking.id])
+    ).rejects.toThrow(/temporarily out of service/);
+
+    const after = await one(db, 'SELECT status FROM public.floor_bookings WHERE id = $1', [
+      booking.id,
+    ]);
+    expect(after.status).toBe('CANCELLED');
+
+    await setAvailability(tenantB, 'IN_SERVICE', null);
   });
+});
