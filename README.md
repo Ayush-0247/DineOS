@@ -32,6 +32,7 @@ DineOS is a unified, multi-tenant Restaurant Management SaaS platform built with
    9. `supabase/migrations/00030_order_support_requests.sql` — adds the `support_requests` and `support_request_events` tables and the RPCs behind customer order issue reports. Apply it before deploying the matching application code. See [Order support requests](./docs/ORDER_SUPPORT_REQUESTS.md).
    10. `supabase/migrations/00031_inventory_stocktakes.sql` — adds the `stocktakes` and `stocktake_lines` tables and the RPCs behind guided stock counts. Needs `00025`. Apply it before deploying the matching application code. See [Inventory stocktakes](./docs/INVENTORY_STOCKTAKES.md).
    11. `supabase/migrations/00032_menu_image_lifecycle.sql` — tracks uploaded menu images so replaced and abandoned files are removed, and closes the `menu-images` bucket to direct browser uploads. Apply it before deploying the matching application code. See [Menu images](./docs/MENU_IMAGES.md).
+   12. `supabase/migrations/00035_table_availability.sql` — adds table maintenance and temporary out of service states with a required reason and audit fields, and blocks new sessions and assignments for out of service tables. Needs `00034`. Apply it before deploying the matching application code.
 
    For Razorpay, point a webhook at `/api/payments/razorpay/webhook` and subscribe to `payment.captured`, `payment.failed`, `order.paid`, `refund.created`, `refund.processed` and `refund.failed`.
 
