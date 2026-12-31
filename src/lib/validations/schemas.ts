@@ -237,6 +237,16 @@ export const updateTableSchema = z.object({
   assignedWaiterId: z.string().uuid().nullable().optional(),
 });
 
+export const setTableAvailabilitySchema = z
+  .object({
+    status: z.enum(['IN_SERVICE', 'OUT_OF_SERVICE']),
+    reason: z.string().trim().max(300).optional(),
+  })
+  .refine((data) => data.status !== 'OUT_OF_SERVICE' || Boolean(data.reason), {
+    message: 'A reason is required to take a table out of service',
+    path: ['reason'],
+  });
+
 export const placeOrderItemSchema = z.object({
   menuItemId: z.string().uuid('Valid menu item required'),
   quantity: z.coerce.number().int().min(1).max(50),
