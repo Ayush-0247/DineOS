@@ -28,6 +28,7 @@ export interface AccountDeletionRequestRecord {
   failed_at: string | null;
   attempts: number;
   last_error: string | null;
+  processing_lease_expires_at?: string | null;
 }
 
 export interface AccountDeletionStatusResponse {
@@ -255,6 +256,15 @@ export interface ProcessDeletionsSummary {
 // it to the terminal FAILED state instead of leaving it PROCESSING forever.
 const EXHAUSTED_SWEEP_STALE_MS = 60 * 60 * 1000;
 
+// How long a worker's claim on a PROCESSING request stays exclusively
+// theirs. A second cron invocation that fetches the request while the
+// lease is still running cannot claim it (the lease condition is part of
+// the atomic claim update below); the request only becomes eligible for
+// retry once the lease has expired, which also covers a worker that died
+// mid-attempt. The lease is cleared when the attempt finishes, so a
+// recorded failure can be retried by the next cron run immediately.
+const PROCESSING_LEASE_MS = 30 * 60 * 1000;
+
 export async function processDueAccountDeletions(
   now: Date = new Date(),
   batchSize = 25
@@ -282,6 +292,7 @@ export async function processDueAccountDeletions(
     .update({
       status: 'FAILED',
       failed_at: nowIso,
+      processing_lease_expires_at: null,
       updated_at: nowIso,
     })
     .eq('status', 'PROCESSING')
@@ -297,7 +308,7 @@ export async function processDueAccountDeletions(
 
   const { data: dueRequests, error: fetchError } = await db
     .from('account_deletion_requests')
-    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, failed_at, attempts, last_error')
+    .select('id, user_id, status, requested_at, grace_period_ends_at, reauthenticated_at, cancelled_at, completed_at, failed_at, attempts, last_error, processing_lease_expires_at')
     .in('status', ['PENDING', 'PROCESSING'])
     .lte('grace_period_ends_at', nowIso)
     .lt('attempts', MAX_DELETION_ATTEMPTS)
@@ -317,24 +328,39 @@ export async function processDueAccountDeletions(
 
     const nextAttempts = (req.attempts ?? 0) + 1;
 
-    // Atomic compare-and-swap claim: the update only lands if the row is
-    // still in the exact state this worker fetched (same status and same
-    // attempts counter). A cancellation after the fetch (PENDING ->
-    // CANCELLED) or a concurrent worker claiming the same request (status
-    // and/or attempts already advanced) makes the claim match zero rows,
-    // so this worker skips the request instead of overwriting CANCELLED
-    // or processing the same deletion twice.
-    const { data: claimed, error: claimError } = await db
+    // Atomic compare-and-swap claim with a processing lease: the update
+    // only lands if the row is still in the exact state this worker
+    // fetched (same status and same attempts counter) AND, for a
+    // PROCESSING request, its previous claim's lease has expired (or was
+    // never set, e.g. an operator-requeued row). A cancellation after the
+    // fetch (PENDING -> CANCELLED), a concurrent worker that claimed the
+    // request first (status/attempts already advanced), or a second cron
+    // invocation that starts while the first worker is still processing
+    // (lease still in the future) all make the claim match zero rows, so
+    // this worker skips the request instead of overwriting CANCELLED or
+    // processing the same deletion twice. The lease expiry is checked in
+    // the update itself, not just against the fetched row, so it cannot
+    // race with the first worker's claim.
+    const leaseExpiresIso = new Date(now.getTime() + PROCESSING_LEASE_MS).toISOString();
+    let claimQuery = db
       .from('account_deletion_requests')
       .update({
         status: 'PROCESSING',
         attempts: nextAttempts,
+        processing_lease_expires_at: leaseExpiresIso,
         updated_at: nowIso,
       })
       .eq('id', req.id)
       .eq('user_id', req.user_id)
       .eq('status', req.status)
-      .eq('attempts', req.attempts ?? 0)
+      .eq('attempts', req.attempts ?? 0);
+    if (req.status === 'PROCESSING') {
+      claimQuery =
+        req.processing_lease_expires_at == null
+          ? claimQuery.is('processing_lease_expires_at', null)
+          : claimQuery.lt('processing_lease_expires_at', nowIso);
+    }
+    const { data: claimed, error: claimError } = await claimQuery
       .select('id')
       .maybeSingle<{ id: string }>();
 
@@ -460,6 +486,7 @@ export async function processDueAccountDeletions(
           status: 'COMPLETED',
           completed_at: nowIso,
           last_error: null,
+          processing_lease_expires_at: null,
           updated_at: nowIso,
         })
         .eq('id', req.id)
@@ -489,10 +516,12 @@ export async function processDueAccountDeletions(
                 status: 'FAILED',
                 failed_at: failedAtIso,
                 last_error: sanitizeDeletionError(err),
+                processing_lease_expires_at: null,
                 updated_at: failedAtIso,
               }
             : {
                 last_error: sanitizeDeletionError(err),
+                processing_lease_expires_at: null,
                 updated_at: failedAtIso,
               }
         )

@@ -20,6 +20,12 @@ CREATE TABLE IF NOT EXISTS public.account_deletion_requests (
   failed_at TIMESTAMPTZ,
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   last_error TEXT,
+  -- Processing lease: set atomically by the worker that claims the
+  -- request, cleared when the attempt finishes. While it is in the
+  -- future no other worker may claim the PROCESSING request; once it
+  -- expires the request is eligible for retry (e.g. the claiming worker
+  -- died mid-attempt). NULL means no active claim.
+  processing_lease_expires_at TIMESTAMPTZ,
   retention_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

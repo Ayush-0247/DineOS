@@ -53,6 +53,10 @@ function eqChain(
       calls?.push(['lt', col, val]);
       return chain;
     },
+    is: (col: string, val: unknown) => {
+      calls?.push(['is', col, val]);
+      return chain;
+    },
     select: () => chain,
     maybeSingle: async () => result,
     single: async () => result,
@@ -74,6 +78,7 @@ function dueRequestRow(overrides: Record<string, unknown> = {}) {
     completed_at: null,
     attempts: 0,
     last_error: null,
+    processing_lease_expires_at: null,
     ...overrides,
   };
 }
@@ -552,6 +557,74 @@ describe('account deletion service workflow (#155)', () => {
     const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
     expect(summary).toEqual({ processed: 0, completed: 0, failed: 0, skipped: 1, exhausted: 0 });
     expect(ops.filter((o) => o.table !== 'account_deletion_requests')).toHaveLength(0);
+  });
+
+  it('does not reclaim a PROCESSING request while the first worker lease is active', async () => {
+    // Second cron invocation starts after the first worker successfully
+    // claimed the request (attempts already incremented, lease set 30
+    // minutes out) but before it finishes. The claim update must carry
+    // the lease-expiry condition so it matches zero rows in the database
+    // (simulated here by claimData: null) and nothing is processed twice.
+    const ops: Array<{ table: string; op: string; payload?: unknown }> = [];
+    const filterCalls: Array<[string, string, unknown]> = [];
+    const reqUpdates: Array<Record<string, unknown>> = [];
+    mocks.requireSupabaseDb.mockReturnValue(
+      workerDb({
+        dueRows: [
+          dueRequestRow({
+            status: 'PROCESSING',
+            attempts: 1,
+            processing_lease_expires_at: '2026-12-30T00:20:00.000Z',
+          }),
+        ],
+        claimData: null,
+        ops,
+        filterCalls,
+        reqUpdates,
+      })
+    );
+
+    const summary = await processDueAccountDeletions(new Date('2026-12-30T00:05:00.000Z'));
+    expect(summary).toEqual({ processed: 0, completed: 0, failed: 0, skipped: 1, exhausted: 0 });
+    // Lease expiry is enforced atomically in the claim update itself.
+    expect(filterCalls).toContainEqual([
+      'lt',
+      'processing_lease_expires_at',
+      '2026-12-30T00:05:00.000Z',
+    ]);
+    expect(ops.filter((o) => o.table !== 'account_deletion_requests')).toHaveLength(0);
+    expect(reqUpdates.some((u) => u.status === 'COMPLETED')).toBe(false);
+  });
+
+  it('retries a PROCESSING request once its processing lease has expired', async () => {
+    const filterCalls: Array<[string, string, unknown]> = [];
+    const reqUpdates: Array<Record<string, unknown>> = [];
+    mocks.requireSupabaseDb.mockReturnValue(
+      workerDb({
+        dueRows: [
+          dueRequestRow({
+            status: 'PROCESSING',
+            attempts: 1,
+            processing_lease_expires_at: '2026-12-29T23:30:00.000Z',
+          }),
+        ],
+        filterCalls,
+        reqUpdates,
+      })
+    );
+
+    const summary = await processDueAccountDeletions(new Date('2026-12-30T00:00:00.000Z'));
+    expect(summary).toEqual({ processed: 1, completed: 1, failed: 0, skipped: 0, exhausted: 0 });
+    expect(filterCalls).toContainEqual([
+      'lt',
+      'processing_lease_expires_at',
+      '2026-12-30T00:00:00.000Z',
+    ]);
+    // The new claim takes a fresh 30-minute lease, cleared on completion.
+    const claim = reqUpdates.find((u) => u.status === 'PROCESSING');
+    expect(claim?.processing_lease_expires_at).toBe('2026-12-30T00:30:00.000Z');
+    const completed = reqUpdates.find((u) => u.status === 'COMPLETED');
+    expect(completed?.processing_lease_expires_at).toBeNull();
   });
 
   it('keeps exactly one completion audit event when completion fails after the audit insert and the request is retried', async () => {
