@@ -146,6 +146,13 @@ README for the exact setup steps):
    posting. See [Inventory stocktakes](./INVENTORY_STOCKTAKES.md).
 9. `00032_menu_image_lifecycle.sql` — tracks uploaded menu images and their
    cleanup. See [Menu images](./MENU_IMAGES.md).
+10. `00035_razorpay_checkout_reservations.sql` — reserves Razorpay checkout
+    balances atomically, reuses live attempts, expires abandoned checkouts,
+    and records superseded captures for reconciliation or refund. Depends
+    only on `00002` and `00006`. Version `00035` assigned in Discussion
+    #186 (2026-12-31), after `main` took `00033` and `00034`; renamed
+    with references updated and SQL unchanged apart from the header
+    comment.
 
 `supabase/seed.sql` (or `npm run db:seed`) loads the demo restaurant.
 
@@ -210,8 +217,14 @@ information only, and the server check decides.
 
 Online payment is Razorpay (UPI-first):
 
-1. `POST /api/payments/razorpay/create-order` creates a Razorpay order for a
-   bill or a bill-split participant.
+1. `POST /api/payments/razorpay/create-order` first reserves the outstanding
+   full-order or split-participant balance through
+   `rpc_reserve_razorpay_checkout()`, then creates and attaches a Razorpay
+   order. Repeated requests reuse the live attempt for that scope instead of
+   creating another provider order. Attached checkouts expire after 30
+   minutes; different split participants may reserve concurrently only while
+   their shares fit the order balance, and a full-order attempt overlaps all
+   split shares.
 2. The customer pays in Razorpay checkout; `POST /api/payments/razorpay/verify`
    checks the checkout signature for the immediate UI result.
 3. `POST /api/payments/razorpay/webhook` is the source of truth for settlement.
@@ -220,6 +233,15 @@ Online payment is Razorpay (UPI-first):
    `src/services/payments`, which reconciles idempotently through the RPC
    layer — a split participant can only be settled against the order and
    restaurant its parent bill split belongs to.
+
+A `payment.failed` webhook records the failed provider attempt but keeps
+the checkout reservation live until expiry, so retrying in the same Razorpay
+checkout can still capture normally. Expired, superseded, cancelled, or
+otherwise `FAILED` attempts are never promoted to `SUCCESS`. If Razorpay
+confirms money was captured on such an attempt, the payment is marked with
+`exceptional_capture_at`, staff are alerted, and it stays out of order and
+participant totals until reconciled or refunded through the confirmed-refund
+workflow.
 
 Cash is a first-class path too: waiters confirm cash collection
 (`src/app/api/staff/orders/[orderId]/confirm-cash`,
@@ -289,7 +311,9 @@ npm run build       # production build
 ```
 
 PGlite has a single connection, so blocking between transactions is tested
-separately. That suite is skipped unless `TEST_DATABASE_URL` points at a
+separately. CI runs that suite against a disposable PostgreSQL 16 service
+with `TEST_DATABASE_URL` set and fails unless all eight tests pass with no
+skips. Locally it is skipped unless `TEST_DATABASE_URL` points at a
 disposable PostgreSQL server. It creates and drops its own database, but leaves
 the `anon`, `authenticated` and `service_role` roles on the server. For example:
 

@@ -32,6 +32,7 @@ DineOS is a unified, multi-tenant Restaurant Management SaaS platform built with
    9. `supabase/migrations/00030_order_support_requests.sql` — adds the `support_requests` and `support_request_events` tables and the RPCs behind customer order issue reports. Apply it before deploying the matching application code. See [Order support requests](./docs/ORDER_SUPPORT_REQUESTS.md).
    10. `supabase/migrations/00031_inventory_stocktakes.sql` — adds the `stocktakes` and `stocktake_lines` tables and the RPCs behind guided stock counts. Needs `00025`. Apply it before deploying the matching application code. See [Inventory stocktakes](./docs/INVENTORY_STOCKTAKES.md).
    11. `supabase/migrations/00032_menu_image_lifecycle.sql` — tracks uploaded menu images so replaced and abandoned files are removed, and closes the `menu-images` bucket to direct browser uploads. Apply it before deploying the matching application code. See [Menu images](./docs/MENU_IMAGES.md).
+    12. `supabase/migrations/00035_razorpay_checkout_reservations.sql` — reserves Razorpay checkout balances atomically, reuses live attempts, expires abandoned checkouts, and records superseded captures for reconciliation or refund. Run it before deploying the matching application code. Version `00035` assigned in Discussion #186 (2026-12-31), after `main` took `00033` and `00034`; renamed with references updated and SQL unchanged apart from the header comment.
 
    For Razorpay, point a webhook at `/api/payments/razorpay/webhook` and subscribe to `payment.captured`, `payment.failed`, `order.paid`, `refund.created`, `refund.processed` and `refund.failed`.
 
@@ -49,7 +50,7 @@ DineOS is a unified, multi-tenant Restaurant Management SaaS platform built with
 ## Quality Checks & Tests
 
 - **Unit & Domain Tests (Vitest)**: `npm test` (includes the refund SQL scenarios in `tests/sql`, run on in-process PGlite)
-- **Refund Locking Tests (real PostgreSQL)**: skipped unless `TEST_DATABASE_URL` is set; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#tests)
+- **Razorpay Checkout and Refund Locking Tests (real PostgreSQL)**: CI runs all eight tests in `tests/sql/razorpay-refunds.concurrency.test.ts` against a disposable PostgreSQL 16 service with `TEST_DATABASE_URL` set and fails if any test is skipped; locally the suite is skipped unless `TEST_DATABASE_URL` points at a disposable PostgreSQL server. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#tests)
 - **PIN lockout RPC concurrency**: `npm test` runs `tests/integration/pin-login-rpc-concurrency.test.ts`. Sequential checks use PGlite. Concurrent valid/invalid attempts run only when `PIN_TEST_DATABASE_URL` points at a dedicated local/CI database named `dineos_pin_test` and `PIN_TEST_DATABASE_ALLOW_RESET=true`. The suite never uses `DATABASE_URL` and refuses hosted or non-test databases. If the dedicated URL is unset, the live suite is skipped; run `tests/integration/pin-login-rpc-concurrency.manual.sql` with `psql` instead.
 - **TypeScript Strict Check**: `npm run typecheck`
 - **ESLint**: `npm run lint`

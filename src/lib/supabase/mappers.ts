@@ -382,6 +382,8 @@ export function mapPayment(row: DbPaymentRow): PaymentModel {
     confirmedBy: row.confirmed_by,
     confirmedAt: row.confirmed_at,
     failureReason: row.failure_reason,
+    reservationExpiresAt: row.reservation_expires_at ?? null,
+    exceptionalCaptureAt: row.exceptional_capture_at ?? null,
     refundedAmountPaise: Number(row.refunded_amount_paise ?? 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at,

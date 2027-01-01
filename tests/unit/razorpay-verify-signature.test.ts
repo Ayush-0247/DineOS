@@ -153,10 +153,10 @@ describe('customer signature verification', () => {
     expect(mocks.createOrTouchAlert).not.toHaveBeenCalled();
   });
 
-  it('still lets a signed provider failure event fail the payment', async () => {
+  it('records a signed provider failure without killing the checkout reservation', async () => {
     const p = await fx.payment({ status: 'PENDING' });
     await webhook(p, 'payment.failed');
-    expect((await paymentRows(p))[0].status).toBe('FAILED');
+    expect((await paymentRows(p))[0].status).toBe('PENDING');
     expect(mocks.createOrTouchAlert).toHaveBeenCalledTimes(1);
   });
 });
