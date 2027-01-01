@@ -160,9 +160,9 @@ function createInitialDb() {
       ],
       staff_pin_sessions: [],
       restaurant_tables: [
-        { id: IDS.tableA1, restaurant_id: IDS.tenantA, table_number: 'T1', section: 'Main', capacity: 4, qr_token: 'spice-t1-qr-token', is_active: true, assigned_waiter_id: IDS.memberAWaiter, created_at: ts, updated_at: ts },
-        { id: IDS.tableA2, restaurant_id: IDS.tenantA, table_number: 'T2', section: 'Patio', capacity: 2, qr_token: 'spice-t2-qr-token', is_active: true, assigned_waiter_id: null, created_at: ts, updated_at: ts },
-        { id: IDS.tableB1, restaurant_id: IDS.tenantB, table_number: 'B1', section: 'Deck', capacity: 4, qr_token: 'coastal-b1-qr-token', is_active: true, assigned_waiter_id: null, created_at: ts, updated_at: ts },
+        { id: IDS.tableA1, restaurant_id: IDS.tenantA, table_number: 'T1', section: 'Main', capacity: 4, qr_token: 'spice-t1-qr-token', qr_revoked_at: null, is_active: true, assigned_waiter_id: IDS.memberAWaiter, created_at: ts, updated_at: ts },
+        { id: IDS.tableA2, restaurant_id: IDS.tenantA, table_number: 'T2', section: 'Patio', capacity: 2, qr_token: 'spice-t2-qr-token', qr_revoked_at: null, is_active: true, assigned_waiter_id: null, created_at: ts, updated_at: ts },
+        { id: IDS.tableB1, restaurant_id: IDS.tenantB, table_number: 'B1', section: 'Deck', capacity: 4, qr_token: 'coastal-b1-qr-token', qr_revoked_at: null, is_active: true, assigned_waiter_id: null, created_at: ts, updated_at: ts },
       ],
       table_sessions: [
         { id: IDS.sessionB1, restaurant_id: IDS.tenantB, table_id: IDS.tableB1, status: 'ACTIVE', opened_at: ts, closed_at: null, created_at: ts, updated_at: ts },
@@ -275,6 +275,9 @@ function createInitialDb() {
       recipes: [],
       recipe_ingredients: [],
       inventory: [],
+      promo_codes: [],
+      promo_code_redemptions: [],
+      receipt_email_deliveries: [],
     },
   };
 }
@@ -474,12 +477,18 @@ function handleRpc(name, body, res) {
   };
 
   if (name === 'rpc_resolve_table_qr_session') {
-    const restaurant = db.tables.restaurants.find((r) => r.id === body.p_restaurant_id && r.is_active);
-    if (!restaurant) return rpcError(res, 'RESTRO_ERR:404:Restaurant not found.');
-    const table = db.tables.restaurant_tables.find(
-      (t) => t.restaurant_id === restaurant.id && t.id === body.p_table_id && t.is_active
+    const restaurant = db.tables.restaurants.find(
+      (r) => r.slug === body.p_restaurant_slug && r.is_active
     );
-    if (!table) return rpcError(res, 'RESTRO_ERR:404:Table not found or inactive.');
+    if (!restaurant) return rpcError(res, 'RESTRO_ERR:404:Invalid or inactive table QR code.');
+    const table = db.tables.restaurant_tables.find(
+      (t) =>
+        t.restaurant_id === restaurant.id &&
+        t.qr_token === body.p_qr_token &&
+        t.is_active &&
+        !t.qr_revoked_at
+    );
+    if (!table) return rpcError(res, 'RESTRO_ERR:404:Invalid or inactive table QR code.');
 
     let session = db.tables.table_sessions.find((s) => s.table_id === table.id && s.status === 'ACTIVE');
     const ts = nowIso();
