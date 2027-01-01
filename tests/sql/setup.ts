@@ -37,6 +37,9 @@ const MIGRATIONS = [
   '00006_razorpay_refund_confirmation.sql',
   // Applied twice to prove it can be re-run.
   '00006_razorpay_refund_confirmation.sql',
+  '00035_razorpay_checkout_reservations.sql',
+  // Applied twice to prove it can be re-run.
+  '00035_razorpay_checkout_reservations.sql',
 ];
 
 export async function setupSchema(db: Db) {

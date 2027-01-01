@@ -75,6 +75,34 @@ jobs:
           path: playwright-report/
           retention-days: 7
 
+  e2e:
+    name: End-to-end service journeys
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright E2E journeys
+        run: npm run test:e2e
+      - name: Upload E2E report and traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: |
+            playwright-report-e2e/
+            test-results/e2e/
+          retention-days: 7
+
   station-concurrency:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     name: Station PostgreSQL concurrency and cancellation
@@ -153,4 +181,43 @@ jobs:
         with:
           name: attendance-postgres-results
           path: attendance-results.json
+          if-no-files-found: warn
+
+  razorpay-concurrency:
+    name: Razorpay PostgreSQL concurrency
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dineos
+          POSTGRES_PASSWORD: dineos
+          POSTGRES_DB: dineos_razorpay_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://dineos:dineos@localhost:5432/dineos_razorpay_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Execute Razorpay PostgreSQL concurrency tests without skips
+        run: |
+          test -n "$TEST_DATABASE_URL"
+          npx vitest run tests/sql/razorpay-refunds.concurrency.test.ts --reporter=verbose --reporter=json --outputFile.json=razorpay-results.json
+          node -e 'const r=require("./razorpay-results.json");if(r.numTotalTests!==8||r.numPassedTests!==8||r.numPendingTests!==0||r.numFailedTests!==0)throw new Error("Expected all eight Razorpay PostgreSQL concurrency tests to pass without skips");'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: razorpay-postgres-results
+          path: razorpay-results.json
           if-no-files-found: warn

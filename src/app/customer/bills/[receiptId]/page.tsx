@@ -5,11 +5,14 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { ArrowLeft, Download } from 'lucide-react';
 import { Badge, Card, EmptyState, Spinner } from '@/components/ui/primitives';
+import { ReceiptEmailCard } from '@/components/customer/ReceiptEmailCard';
 import { formatDateTime, formatINR } from '@/lib/utils';
 
 interface ReceiptDetailPayload {
   receipt: {
     id: string;
+    restaurantId?: string;
+    orderId?: string;
     receiptNumber: string;
     documentType: 'ORDER_CONFIRMATION' | 'PAYMENT_RECEIPT' | 'GST_TAX_INVOICE';
     generatedAt: string;
@@ -21,7 +24,7 @@ interface ReceiptDetailPayload {
         address: string;
         phone: string;
       };
-      order: { orderNumber: number; tableNumber?: string | null };
+      order: { id?: string; orderNumber: number; tableNumber?: string | null };
       items: Array<{
         name: string;
         quantity: number;
@@ -208,6 +211,13 @@ export default function CustomerReceiptDetailPage() {
           </div>
         </div>
       </Card>
+
+      {(receipt.orderId || snap.order.id) && (
+        <ReceiptEmailCard
+          orderId={(receipt.orderId || snap.order.id)!}
+          restaurantId={receipt.restaurantId}
+        />
+      )}
     </div>
   );
 }

@@ -33,6 +33,8 @@ DineOS is a unified, multi-tenant Restaurant Management SaaS platform built with
    10. `supabase/migrations/00031_inventory_stocktakes.sql` — adds the `stocktakes` and `stocktake_lines` tables and the RPCs behind guided stock counts. Needs `00025`. Apply it before deploying the matching application code. See [Inventory stocktakes](./docs/INVENTORY_STOCKTAKES.md).
    11. `supabase/migrations/00032_menu_image_lifecycle.sql` — tracks uploaded menu images so replaced and abandoned files are removed, and closes the `menu-images` bucket to direct browser uploads. Apply it before deploying the matching application code. See [Menu images](./docs/MENU_IMAGES.md).
    12. `supabase/migrations/00037_table_availability.sql` — adds table maintenance and temporary out of service states with a required reason and audit fields, and blocks new sessions and assignments for out of service tables. Needs `00034`. Apply it before deploying the matching application code.
+    13. `supabase/migrations/00035_razorpay_checkout_reservations.sql` — reserves Razorpay checkout balances atomically, reuses live attempts, expires abandoned checkouts, and records superseded captures for reconciliation or refund. Run it before deploying the matching application code. Version `00035` assigned in Discussion #186 (2026-12-31), after `main` took `00033` and `00034`; renamed with references updated and SQL unchanged apart from the header comment.
+   14. `supabase/migrations/00044_staff_handover_notes.sql` — adds the shift log and service-only read and write functions. Requires `00010_staff_shift_scheduling.sql`. Apply before deploying the portals. No backfill is needed. Staff can post and read notes at `/staff/handovers`. Owners and managers can filter, acknowledge and then resolve them at `/admin/handovers`. Resolution requires a separate acknowledgement so both actions retain their own actor and time.
 
    For Razorpay, point a webhook at `/api/payments/razorpay/webhook` and subscribe to `payment.captured`, `payment.failed`, `order.paid`, `refund.created`, `refund.processed` and `refund.failed`.
 
@@ -50,7 +52,7 @@ DineOS is a unified, multi-tenant Restaurant Management SaaS platform built with
 ## Quality Checks & Tests
 
 - **Unit & Domain Tests (Vitest)**: `npm test` (includes the refund SQL scenarios in `tests/sql`, run on in-process PGlite)
-- **Refund Locking Tests (real PostgreSQL)**: skipped unless `TEST_DATABASE_URL` is set; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#tests)
+- **Razorpay Checkout and Refund Locking Tests (real PostgreSQL)**: CI runs all eight tests in `tests/sql/razorpay-refunds.concurrency.test.ts` against a disposable PostgreSQL 16 service with `TEST_DATABASE_URL` set and fails if any test is skipped; locally the suite is skipped unless `TEST_DATABASE_URL` points at a disposable PostgreSQL server. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#tests)
 - **PIN lockout RPC concurrency**: `npm test` runs `tests/integration/pin-login-rpc-concurrency.test.ts`. Sequential checks use PGlite. Concurrent valid/invalid attempts run only when `PIN_TEST_DATABASE_URL` points at a dedicated local/CI database named `dineos_pin_test` and `PIN_TEST_DATABASE_ALLOW_RESET=true`. The suite never uses `DATABASE_URL` and refuses hosted or non-test databases. If the dedicated URL is unset, the live suite is skipped; run `tests/integration/pin-login-rpc-concurrency.manual.sql` with `psql` instead.
 - **TypeScript Strict Check**: `npm run typecheck`
 - **ESLint**: `npm run lint`

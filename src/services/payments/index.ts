@@ -329,7 +329,6 @@ export async function createRazorpayCheckoutOrder(
     );
   }
 
-  let amountPaise = 0;
   if (input.splitParticipantId) {
     const partRow = unwrapMaybe(
       await db
@@ -381,23 +380,36 @@ export async function createRazorpayCheckoutOrder(
     if (partRow.payment_status === 'SUCCESS') {
       throw new DomainError('This participant share is already paid.', 409);
     }
-    amountPaise = Math.max(0, Number(partRow.amount_due_paise) - Number(partRow.amount_paid_paise));
-  } else {
-    const successRows = unwrapList(
-      await db
-        .from('payments')
-        .select('amount_paise')
-        .eq('order_id', order.id)
-        .eq('status', 'SUCCESS')
-        .returns<Array<{ amount_paise: number }>>(),
-      'rzpCreatePaidSum'
-    );
-    const alreadyPaid = successRows.reduce((s, p) => s + Number(p.amount_paise), 0);
-    amountPaise = Math.max(0, order.totalAmountPaise - alreadyPaid);
   }
 
-  if (amountPaise <= 0) {
-    throw new DomainError('No remaining balance to pay for this order.', 409);
+  // Reserve the balance in the database before calling Razorpay. The RPC
+  // locks the order/participant and accounts for live PENDING attempts, so
+  // concurrent or repeated checkout requests cannot reserve the same money
+  // twice. A repeated request returns the live provider order to reopen.
+  const reservation = unwrapData<{ payment: DbPaymentRow; reused: boolean }>(
+    await db.rpc('rpc_reserve_razorpay_checkout', {
+      p_restaurant_id: restaurant.id,
+      p_order_id: order.id,
+      p_split_participant_id: input.splitParticipantId ?? null,
+    }),
+    'rpc_reserve_razorpay_checkout'
+  );
+  const reservedPayment = reservation.payment;
+  const amountPaise = Number(reservedPayment.amount_paise);
+
+  if (reservation.reused) {
+    if (!reservedPayment.razorpay_order_id) {
+      throw new DomainError('A checkout for this balance is already being created. Please retry in a moment.', 409);
+    }
+    return {
+      keyId: creds.keyId,
+      razorpayOrderId: reservedPayment.razorpay_order_id,
+      amountPaise,
+      currency: restaurant.currency || 'INR',
+      restaurantName: restaurant.name,
+      orderNumber: order.orderNumber,
+      paymentId: reservedPayment.id,
+    };
   }
 
   const razorpay = new Razorpay({
@@ -405,33 +417,37 @@ export async function createRazorpayCheckoutOrder(
     key_secret: creds.keySecret,
   });
 
-  const rzpOrder = await razorpay.orders.create({
-    amount: amountPaise,
-    currency: restaurant.currency || 'INR',
-    receipt: `ord_${order.orderNumber}_${Date.now().toString().slice(-6)}`,
-    notes: {
-      restaurantId: restaurant.id,
-      orderId: order.id,
-      splitParticipantId: input.splitParticipantId || '',
-    },
-  });
+  let rzpOrder;
+  try {
+    rzpOrder = await razorpay.orders.create({
+      amount: amountPaise,
+      currency: restaurant.currency || 'INR',
+      receipt: `ord_${order.orderNumber}_${Date.now().toString().slice(-6)}`,
+      notes: {
+        restaurantId: restaurant.id,
+        orderId: order.id,
+        splitParticipantId: input.splitParticipantId || '',
+        paymentId: reservedPayment.id,
+      },
+    });
+  } catch (error) {
+    try {
+      await db.rpc('rpc_release_razorpay_checkout', {
+        p_payment_id: reservedPayment.id,
+        p_reason: 'Razorpay order creation failed',
+      });
+    } catch {
+      // The two-minute reservation lease will release it if this also fails.
+    }
+    throw error;
+  }
 
   const paymentRow = unwrapData<DbPaymentRow>(
-    await db
-      .from('payments')
-      .insert({
-        restaurant_id: restaurant.id,
-        order_id: order.id,
-        split_participant_id: input.splitParticipantId ?? null,
-        amount_paise: amountPaise,
-        method: 'UPI',
-        status: 'PENDING',
-        idempotency_key: `rzp_ord:${rzpOrder.id}`,
-        razorpay_order_id: rzpOrder.id,
-      })
-      .select('*')
-      .single<DbPaymentRow>(),
-    'rzpInsertPendingPayment'
+    await db.rpc('rpc_attach_razorpay_checkout_order', {
+      p_payment_id: reservedPayment.id,
+      p_razorpay_order_id: rzpOrder.id,
+    }),
+    'rpc_attach_razorpay_checkout_order'
   );
 
   return {
@@ -510,6 +526,7 @@ export async function verifyAndCaptureRazorpayPayment(
   const rpcRes = unwrapData<{
     payment: DbPaymentRow;
     alreadyProcessed: boolean;
+    exceptionalCapture?: boolean;
     failedRefunds: DbPaymentRefundRow[];
   }>(
     await db.rpc('rpc_capture_razorpay_payment', {
@@ -524,6 +541,25 @@ export async function verifyAndCaptureRazorpayPayment(
     payment: mapPayment(rpcRes.payment),
     alreadyProcessed: Boolean(rpcRes.alreadyProcessed),
   };
+
+  if (rpcRes.exceptionalCapture) {
+    await createOrTouchAlert({
+      restaurantId: result.payment.restaurantId,
+      type: 'PAYMENT_FAILED',
+      title: 'Exceptional Razorpay capture',
+      description: 'A superseded or expired checkout captured money and requires reconciliation or refund.',
+      relatedEntityType: 'order',
+      relatedEntityId: result.payment.orderId,
+      dedupeKey: buildAlertDedupeKey('PAYMENT_FAILED', result.payment.id),
+    }).catch((e) => console.error('[Exceptional capture alert]', e));
+    await alertFailedRefunds(rpcRes.failedRefunds).catch((e) =>
+      console.error('[Refund alert after exceptional capture]', e)
+    );
+    throw new DomainError(
+      'This checkout had already been superseded, so the captured payment needs restaurant reconciliation or refund. Please contact the restaurant.',
+      409
+    );
+  }
 
   await ensureReceiptForOrder(result.payment.orderId).catch((e) =>
     console.error('[Receipt update after Razorpay verify]', e)
@@ -595,6 +631,7 @@ export async function processRazorpayWebhook(
     duplicate: boolean;
     orderId: string | null;
     failedAlert: { restaurantId: string; orderId: string; reason: string } | null;
+    exceptionalCapture?: boolean;
     failedRefunds?: DbPaymentRefundRow[];
   }>(
     await db.rpc('rpc_process_razorpay_webhook', {
@@ -618,10 +655,13 @@ export async function processRazorpayWebhook(
       relatedEntityId: outcome.failedAlert.orderId,
       dedupeKey: buildAlertDedupeKey('PAYMENT_FAILED', outcome.failedAlert.orderId),
     });
-  } else if (outcome.orderId) {
+  } else if (outcome.orderId && !outcome.exceptionalCapture) {
     await ensureReceiptForOrder(outcome.orderId).catch((e) =>
       console.error('[Receipt update after webhook]', e)
     );
+    await alertFailedRefunds(outcome.failedRefunds);
+  }
+  if (outcome.exceptionalCapture) {
     await alertFailedRefunds(outcome.failedRefunds);
   }
 
@@ -794,6 +834,7 @@ export async function listAdminPayments(
       razorpayOrderId: p.razorpayOrderId,
       razorpayPaymentId: p.razorpayPaymentId,
       failureReason: p.failureReason,
+      exceptionalCaptureAt: p.exceptionalCaptureAt ?? null,
       confirmedAt: p.confirmedAt,
       createdAt: p.createdAt,
     };
