@@ -118,6 +118,7 @@ export function mapMember(row: DbRestaurantMemberRow): RestaurantMemberModel {
     pinHash: row.pin_hash,
     pinFailedAttempts: Number(row.pin_failed_attempts ?? 0),
     pinLockedUntil: row.pin_locked_until,
+    permissionsVersion: Number(row.permissions_version ?? 1),
     invitedBy: row.invited_by,
     joinedAt: row.joined_at,
     lastActiveAt: row.last_active_at,

@@ -209,8 +209,9 @@ export const staffUpdateSchema = z.object({
   role: z.enum(['OWNER', 'MANAGER', 'WAITER', 'KITCHEN']).optional(),
   department: z.string().trim().max(80).nullable().optional(),
   assignedSection: z.string().trim().max(80).nullable().optional(),
-  permissions: z.array(z.string()).optional(),
+  permissions: z.array(z.string().trim().min(1).max(64)).max(32).optional(),
   status: z.enum(['ACTIVE', 'SUSPENDED', 'REVOKED']).optional(),
+  expectedVersion: z.coerce.number().int().positive().optional(),
 });
 
 export const setStaffPinSchema = z.object({

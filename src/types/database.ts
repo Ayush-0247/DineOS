@@ -212,6 +212,7 @@ export interface DbRestaurantMemberRow {
   pin_hash: string | null;
   pin_failed_attempts: number;
   pin_locked_until: string | null;
+  permissions_version?: number;
   invited_by: string | null;
   joined_at: string | null;
   last_active_at: string | null;
@@ -798,6 +799,7 @@ export interface RestaurantMemberModel {
   pinHash: string | null;
   pinFailedAttempts: number;
   pinLockedUntil: string | null;
+  permissionsVersion: number;
   invitedBy: string | null;
   joinedAt: string | null;
   lastActiveAt: string | null;
