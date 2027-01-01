@@ -26,9 +26,9 @@ CREATE TABLE storage.objects (id UUID, bucket_id TEXT, name TEXT, owner UUID);
 const MIGRATIONS = [
   '00002_restroos_production_schema_and_rls.sql',
   '00003_supabase_rpc_functions.sql',
-  '00045_staff_role_permissions_guard.sql',
+  '00047_staff_role_permissions_guard.sql',
   // Re-run to verify idempotency.
-  '00045_staff_role_permissions_guard.sql',
+  '00047_staff_role_permissions_guard.sql',
 ];
 
 async function setupSchema(db: Db) {
@@ -111,7 +111,7 @@ beforeAll(async () => {
 
 afterAll(() => db.close());
 
-describe('00045_staff_role_permissions_guard SQL integration', () => {
+describe('00047_staff_role_permissions_guard SQL integration', () => {
   it('protects the last active owner from demotion, suspension, or revocation', async () => {
     const owner1 = await tenantA.createMember('OWNER');
 

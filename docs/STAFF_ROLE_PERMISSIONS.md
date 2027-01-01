@@ -22,7 +22,7 @@ DineOS derives every role capability, API check, and UI permission matrix from a
 
 ## Migration & rollback
 
-- **Migration**: `supabase/migrations/00045_staff_role_permissions_guard.sql`
+- **Migration**: `supabase/migrations/00047_staff_role_permissions_guard.sql`
   - Additive column: `restaurant_members.permissions_version INT NOT NULL DEFAULT 1 CHECK (permissions_version >= 1)`.
   - Replaces `public.rpc_update_staff_member` with an optional trailing `p_expected_version INT DEFAULT NULL` parameter (backward-compatible with existing 15-argument callers).
   - Idempotent and safe to re-run.
