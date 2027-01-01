@@ -19,8 +19,30 @@ import type {
   DbReceiptRow,
   DbRestaurantRow,
   DbRestaurantTableRow,
+  ReceiptPromotionSnapshot,
   ReceiptSnapshotData,
 } from '@/types/database';
+
+function extractImmutablePromoSnapshot(
+  pricingSnapshot: Record<string, unknown> | undefined | null,
+  existingPromotion: ReceiptPromotionSnapshot | null | undefined
+): ReceiptPromotionSnapshot | null {
+  if (existingPromotion) return existingPromotion;
+  const raw = pricingSnapshot?.promo;
+  if (!raw || typeof raw !== 'object') return null;
+  const promo = raw as Record<string, unknown>;
+  if (typeof promo.code !== 'string' || !promo.code.trim()) return null;
+  const discountType = promo.discountType === 'FIXED' ? 'FIXED' : 'PERCENTAGE';
+  return {
+    code: promo.code,
+    label: typeof promo.discountRuleLabel === 'string' && promo.discountRuleLabel.trim()
+      ? promo.discountRuleLabel
+      : promo.code,
+    type: discountType,
+    value: typeof promo.discountValue === 'number' ? promo.discountValue : 0,
+    amountPaise: typeof promo.discountAmountPaise === 'number' ? promo.discountAmountPaise : 0,
+  };
+}
 
 export interface ReceiptRequester {
   staffRestaurantId?: string | null;
@@ -142,6 +164,10 @@ export async function ensureReceiptForOrder(orderId: string) {
       serviceChargePaise: order.serviceChargePaise,
       serviceChargePercent: taxConfig.serviceChargePercent,
       discountPaise: order.discountAmountPaise,
+      promotion: extractImmutablePromoSnapshot(
+        order.pricingSnapshot,
+        existing?.snapshotData.financials.promotion
+      ),
       totalPaise: order.totalAmountPaise,
       paidPaise,
       paymentMethod: settledMethod,

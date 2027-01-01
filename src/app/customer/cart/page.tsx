@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, Banknote, Minus, Plus, ShoppingBag, Smartphone, Trash2 } from 'lucide-react';
+import { ArrowLeft, Banknote, Minus, Plus, ShoppingBag, Smartphone, Tag, Trash2, X } from 'lucide-react';
 import type { CustomerContextPayload } from '@/components/customer/CustomerShell';
 import { Badge, Button, Card, EmptyState, Spinner } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
@@ -63,6 +63,37 @@ export default function CustomerCartPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const submitErrorRef = useRef<HTMLParagraphElement>(null);
+  const [promoInput, setPromoInput] = useState('');
+  const [promoChecking, setPromoChecking] = useState(false);
+  const [appliedPromo, setAppliedPromo] = useState<{
+    code: string;
+    label: string;
+    message: string;
+    pricing: {
+      subtotalPaise: number;
+      discountAmountPaise: number;
+      taxAmountPaise: number;
+      serviceChargePaise: number;
+      totalAmountPaise: number;
+    };
+  } | null>(null);
+  const [promoError, setPromoError] = useState<{
+    status: string;
+    message: string;
+  } | null>(null);
+
+  const cartSignature = items
+    .map((ci) => `${ci.menuItem.id}:${ci.quantity}:${ci.customizations.map((c) => c.id).sort().join(',')}`)
+    .sort()
+    .join('|');
+  const prevCartSigRef = useRef(cartSignature);
+  useEffect(() => {
+    if (prevCartSigRef.current !== cartSignature) {
+      prevCartSigRef.current = cartSignature;
+      setAppliedPromo(null);
+      setPromoError(null);
+    }
+  }, [cartSignature]);
 
   useEffect(() => {
     fetch('/api/customer/context', { cache: 'no-store' })
@@ -117,7 +148,7 @@ export default function CustomerCartPage() {
   }
 
   const taxConfig = ctx.dining.restaurant.taxConfig;
-  const pricing = calculateConfigurableOrderPricing({
+  const basePricing = calculateConfigurableOrderPricing({
     lines: items.map((item) => ({
       basePricePaise: item.menuItem.pricePaise,
       customizations: item.customizations.map((c) => ({ priceDeltaPaise: c.priceDeltaPaise })),
@@ -128,9 +159,73 @@ export default function CustomerCartPage() {
     taxConfig,
     customerId: ctx.user?.id ?? null,
   });
+  const pricing = appliedPromo
+    ? {
+        ...appliedPromo.pricing,
+        pricingSnapshot: {
+          ...basePricing.pricingSnapshot,
+          discount: {
+            id: appliedPromo.code,
+            label: `${appliedPromo.label} (${appliedPromo.code})`,
+            type: 'FIXED' as const,
+            value: appliedPromo.pricing.discountAmountPaise,
+            amountPaise: appliedPromo.pricing.discountAmountPaise,
+          },
+        },
+      }
+    : basePricing;
 
   const allowCash = ctx.dining.restaurant.paymentConfig.allowCash;
   const allowOnline = ctx.dining.restaurant.paymentConfig.allowOnline;
+
+  const handleApplyPromo = async () => {
+    const trimmed = promoInput.trim();
+    if (!trimmed || promoChecking) return;
+    setPromoChecking(true);
+    setPromoError(null);
+    try {
+      const res = await fetch('/api/customer/promo-codes/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: trimmed,
+          items: items.map((ci) => ({
+            menuItemId: ci.menuItem.id,
+            quantity: ci.quantity,
+            customizationIds: ci.customizations.map((c) => c.id),
+          })),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.valid) {
+        setAppliedPromo(null);
+        setPromoError({
+          status: json.status || 'INVALID',
+          message: json.message || json.error || 'Could not apply promo code.',
+        });
+        return;
+      }
+      setAppliedPromo({
+        code: json.code,
+        label: json.label || json.code,
+        message: json.message || `Promo code ${json.code} applied.`,
+        pricing: json.pricing,
+      });
+      setPromoInput(json.code);
+      toast({ title: `Promo code ${json.code} applied`, kind: 'success' });
+    } catch {
+      setAppliedPromo(null);
+      setPromoError({ status: 'ERROR', message: 'Could not validate promo code. Please try again.' });
+    } finally {
+      setPromoChecking(false);
+    }
+  };
+
+  const handleRemovePromo = () => {
+    setAppliedPromo(null);
+    setPromoError(null);
+    setPromoInput('');
+  };
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -148,6 +243,7 @@ export default function CustomerCartPage() {
         })),
         specialInstructions: specialInstructions.trim() || undefined,
         paymentMethod,
+        promoCode: appliedPromo?.code || undefined,
       };
       const signature = serializeCanonicalOrderPayload(payload);
       const idempotencyKey = getOrCreateSubmissionKey(sessionId, signature);
@@ -166,6 +262,10 @@ export default function CustomerCartPage() {
       const json = await res.json();
       if (!res.ok) {
         const message = json.error || 'Could not place order';
+        if (appliedPromo && /promo code/i.test(message)) {
+          setAppliedPromo(null);
+          setPromoError({ status: 'INELIGIBLE', message });
+        }
         setSubmitError(message);
         toast({ title: message, kind: 'error' });
         requestAnimationFrame(() => submitErrorRef.current?.focus());
@@ -348,6 +448,72 @@ export default function CustomerCartPage() {
             <p className="text-[11px] text-[#737373]">
               {t('cart.paymentHint')}
             </p>
+          </Card>
+
+          <Card className="p-5 space-y-3">
+            <div className="flex items-center gap-2">
+              <Tag className="h-4 w-4 text-[#c2410c]" strokeWidth={1.75} />
+              <h2 className="text-sm font-semibold text-[#171717]">Promo code</h2>
+            </div>
+            {appliedPromo ? (
+              <div
+                role="status"
+                className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-900"
+              >
+                <div className="min-w-0">
+                  <p className="font-mono font-semibold">{appliedPromo.code}</p>
+                  <p className="text-emerald-800">{appliedPromo.message}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRemovePromo}
+                  aria-label={`Remove promo code ${appliedPromo.code}`}
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-emerald-800 hover:bg-emerald-100"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+            ) : (
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={promoInput}
+                  onChange={(e) => {
+                    setPromoInput(e.target.value.toUpperCase());
+                    if (promoError) setPromoError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleApplyPromo();
+                    }
+                  }}
+                  placeholder="Enter code"
+                  maxLength={40}
+                  aria-label="Promo code"
+                  aria-invalid={Boolean(promoError)}
+                  className="min-w-0 flex-1 rounded-lg border border-[#171717]/15 px-3 py-2 font-mono text-xs uppercase text-[#171717] placeholder:font-sans placeholder:normal-case placeholder:text-[#737373] focus:border-[#c2410c] focus:outline-none"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  loading={promoChecking}
+                  disabled={!promoInput.trim()}
+                  onClick={() => void handleApplyPromo()}
+                >
+                  Apply
+                </Button>
+              </div>
+            )}
+            {promoError && (
+              <p
+                role="alert"
+                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+              >
+                {promoError.message}
+              </p>
+            )}
           </Card>
 
           <Card className="p-5 space-y-3">

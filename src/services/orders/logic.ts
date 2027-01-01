@@ -492,6 +492,7 @@ export interface CanonicalOrderPayloadInput {
   items: readonly CanonicalOrderItemInput[];
   specialInstructions?: string | null;
   paymentMethod: 'CASH' | 'UPI';
+  promoCode?: string | null;
 }
 
 export function buildOrderActorKey(
@@ -525,10 +526,12 @@ export function serializeCanonicalOrderPayload(input: CanonicalOrderPayloadInput
       );
     });
 
+  const normalizedPromo = (input.promoCode ?? '').trim().toUpperCase();
   return JSON.stringify({
     items: normalizedItems,
     specialInstructions: (input.specialInstructions ?? '').trim(),
     paymentMethod: input.paymentMethod,
+    ...(normalizedPromo ? { promoCode: normalizedPromo } : {}),
   });
 }
 

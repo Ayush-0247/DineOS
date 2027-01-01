@@ -24,11 +24,15 @@ export async function GET(request: Request) {
         .select('*')
         .eq('restaurant_id', actor.restaurantId)
         .eq('is_active', true)
+        .is('qr_revoked_at', null)
+        .not('qr_token', 'is', null)
         .order('table_number', { ascending: true })
         .returns<DbRestaurantTableRow[]>(),
       'downloadQrBundle'
     );
-    const tables = tableRows.map(mapTable);
+    const tables = tableRows
+      .map(mapTable)
+      .filter((table): table is typeof table & { qrToken: string } => !table.qrRevokedAt && Boolean(table.qrToken));
 
     const origin = getAppOrigin(request);
 

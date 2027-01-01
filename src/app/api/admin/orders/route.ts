@@ -93,6 +93,7 @@ export async function GET(request: Request) {
         serviceChargePaise: o.serviceChargePaise,
         discountAmountPaise: o.discountAmountPaise,
         totalAmountPaise: o.totalAmountPaise,
+        pricingSnapshot: o.pricingSnapshot ?? {},
         paymentStatus: o.paymentStatus,
         preferredPaymentMethod: o.preferredPaymentMethod,
         specialInstructions: o.specialInstructions,

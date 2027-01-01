@@ -25,6 +25,8 @@ export async function POST(
 
     const { restaurantSlug, qrToken } = await context.params;
     const rawBody = await request.json().catch(() => ({}));
+    // Only displayName is accepted from the body; client-supplied tableId/restaurantId
+    // in the body or query string are intentionally ignored.
     const parsed = bodySchema.safeParse(rawBody);
     const displayName = parsed.success ? parsed.data.displayName : undefined;
 

@@ -16,6 +16,7 @@ interface AdminOrderRow {
   serviceChargePaise: number;
   discountAmountPaise: number;
   totalAmountPaise: number;
+  pricingSnapshot?: { promo?: { code?: string } } | null;
   paymentStatus: string;
   preferredPaymentMethod: string | null;
   specialInstructions: string | null;
@@ -394,7 +395,11 @@ export default function AdminOrdersPage() {
               </div>
               {selected.discountAmountPaise > 0 && (
                 <div className="flex justify-between text-emerald-700">
-                  <span>Discount</span>
+                  <span>
+                    {selected.pricingSnapshot?.promo?.code
+                      ? `Discount (${selected.pricingSnapshot.promo.code})`
+                      : 'Discount'}
+                  </span>
                   <span>−{formatINR(selected.discountAmountPaise)}</span>
                 </div>
               )}

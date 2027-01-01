@@ -11,7 +11,8 @@ interface TableRow {
   tableNumber: string;
   section: string | null;
   capacity: number;
-  qrToken: string;
+  qrToken: string | null;
+  qrRevokedAt?: string | null;
   isActive: boolean;
   activeSession: {
     id: string;
@@ -209,7 +210,8 @@ export default function AdminTablesPage() {
                         {t.section || 'Main'} · {t.capacity} seats
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      {(t.qrRevokedAt || !t.qrToken) && <Badge tone="red">QR revoked</Badge>}
                       {!t.isActive ? (
                         <Badge tone="red">Inactive</Badge>
                       ) : active ? (

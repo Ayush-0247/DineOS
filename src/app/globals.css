@@ -91,8 +91,6 @@ body {
 .hero-description { max-width:445px; color:#6d746a; font-size:14px; line-height:1.85; }
 .hero-actions { display:flex; align-items:center; flex-wrap:wrap; gap:23px; margin-top:30px; }
 .text-link,.underlined-link { display:inline-flex; align-items:center; gap:8px; color:var(--green); font-size:11px; font-weight:650; }
-.text-link svg,.underlined-link svg { transition:transform .2s; }
-.text-link:hover svg,.underlined-link:hover svg { transform:translate(3px,-3px); }
 .hero-proof { display:flex; align-items:center; gap:13px; margin-top:49px; }
 .proof-avatars { display:flex; padding-left:3px; }
 .proof-avatars span { width:27px; height:27px; display:grid; place-items:center; margin-left:-4px; border:2px solid var(--paper-light); border-radius:50%; background:#d6dfd1; color:#344b39; font-family:Georgia,serif; font-size:10px; }
@@ -198,8 +196,8 @@ body {
 .module-tags { display:flex; flex-wrap:wrap; gap:5px; margin-top:18px; }
 .module-tags span { padding:5px 7px; border:1px solid #34493420; border-radius:2px; color:#62715e; font-size:7px; }
 .module-card-bottom { display:flex; align-items:center; justify-content:space-between; margin-top:auto; padding-top:20px; color:#899184; font-size:7px; font-weight:750; letter-spacing:.12em; }
-.module-card-bottom svg { color:#506b52; transition:transform .2s; }
-.module-card:hover .module-card-bottom svg { transform:translate(3px,-3px); }
+.module-marker { width:7px; height:7px; flex:0 0 7px; border:1px solid currentColor; border-radius:50%; background:transparent; transition:background .2s,transform .2s; }
+.module-card:hover .module-marker { background:currentColor; transform:scale(1.2); }
 .flow-section { position:relative; isolation:isolate; display:grid; grid-template-columns:.85fr 1.15fr; gap:70px; padding:105px max(7%,calc((100% - 1160px)/2)); overflow:hidden; background:#20372b; color:#f1eee5; }
 .flow-section:before { position:absolute; z-index:-1; top:-250px; right:-180px; width:650px; height:650px; border:1px solid #ffffff13; border-radius:50%; content:""; }
 .flow-section:after { position:absolute; z-index:-1; top:-170px; right:-100px; width:490px; height:490px; border:1px dashed #ffffff16; border-radius:50%; content:""; }
@@ -224,7 +222,7 @@ body {
 .roles-heading h2 { margin:0; }
 .roles-heading>p { max-width:330px; margin:0 0 5px; color:#73796e; font-size:12px; line-height:1.9; }
 .roles-list { border-top:1px solid var(--line); }
-.role-row { min-height:102px; display:grid; grid-template-columns:42px 48px 1fr minmax(220px,.8fr) 20px; align-items:center; gap:17px; border-bottom:1px solid var(--line); transition:padding .25s,background .25s; }
+.role-row { min-height:102px; display:grid; grid-template-columns:42px 48px 1fr minmax(220px,.8fr); align-items:center; gap:17px; border-bottom:1px solid var(--line); transition:padding .25s,background .25s; }
 .role-row:hover { padding:0 12px; background:#ffffff55; }
 .role-index { color:#a0a497; font-family:var(--font-geist-mono); font-size:9px; }
 .role-icon { width:40px; height:40px; display:grid; place-items:center; border-radius:50%; background:#e3e8dd; color:#4e6b50; }
@@ -233,8 +231,6 @@ body {
 .role-name h3 { margin:0 0 5px; color:#2b3a2e; font-family:Georgia,serif; font-size:19px; font-weight:500; }
 .role-name p { margin:0; color:#858a7e; font-size:10px; }
 .role-features { color:#7d8478; font-size:9px; }
-.role-arrow { color:#9da294; transition:transform .2s; }
-.role-row:hover .role-arrow { color:var(--clay); transform:translate(3px,-3px); }
 .trust-section { display:grid; grid-template-columns:.9fr 1.1fr; gap:95px; padding:85px 0 120px; border-top:1px solid var(--line); }
 .trust-copy h2 { font-size:clamp(38px,4.4vw,56px); }
 .trust-copy>p { max-width:370px; margin-top:20px; }
@@ -288,7 +284,7 @@ body {
   .module-card { min-height:285px; }
   .flow-section { gap:40px; }
   .trust-section { gap:45px; }
-  .role-row { grid-template-columns:28px 42px 1fr minmax(180px,.8fr) 18px; gap:12px; }
+  .role-row { grid-template-columns:28px 42px 1fr minmax(180px,.8fr); gap:12px; }
 }
 @media (max-width:760px) {
   .announcement { gap:7px; flex-wrap:wrap; padding:8px 12px; font-size:9px; }
@@ -576,4 +572,123 @@ body {
 }
 @media (prefers-reduced-motion: reduce) {
   .auth-step-enter { animation: none; }
+}
+
+
+/* Landing page refinement: quieter role rows and more considered platform modules. */
+.roles-section {
+  padding-bottom: 52px;
+}
+.role-row {
+  transition: background-color 420ms cubic-bezier(.2,.7,.2,1);
+}
+.role-row:hover {
+  padding: 0;
+  background: rgba(255,255,255,.28);
+}
+@media (max-width:760px) {
+  .roles-section { padding-bottom: 42px; }
+}
+
+/* Give each platform module its own visual character without turning the grid into a set of loud cards. */
+.module-card {
+  min-height: 320px;
+  border-color: rgba(43,58,45,.13);
+  transition:
+    transform 520ms cubic-bezier(.2,.7,.2,1),
+    box-shadow 520ms cubic-bezier(.2,.7,.2,1),
+    border-color 520ms cubic-bezier(.2,.7,.2,1);
+}
+.module-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 9px 22px rgba(40,59,44,.07);
+  border-color: rgba(43,58,45,.2);
+}
+.module-sage {
+  background: #e7eadf;
+  border-top: 2px solid #82947b;
+}
+.module-clay {
+  background: #eee1d8;
+  border-top: 2px solid #c17b5d;
+}
+.module-butter {
+  background: #efecdf;
+  border-top: 2px solid #b3a36f;
+}
+.module-ink {
+  background: #263b30;
+  border-color: #263b30;
+  border-top: 2px solid #a6b79b;
+}
+.module-ink .module-card-top,
+.module-ink .module-card-bottom {
+  color: #a9b7a7;
+}
+.module-ink .module-card-top svg,
+.module-ink h3 {
+  color: #f0eee4;
+}
+.module-ink > p {
+  color: #c1cabc;
+}
+.module-ink .module-tags span {
+  border-color: #d9e2d333;
+  color: #d1dacd;
+}
+.module-ink .module-marker {
+  color: #d1dacd;
+}
+.module-marker {
+  transition: background-color 420ms cubic-bezier(.2,.7,.2,1);
+}
+.module-card:hover .module-marker {
+  transform: none;
+}
+@media (max-width:1050px) {
+  .module-card { min-height: 285px; }
+}
+@media (max-width:760px) {
+  .module-card { min-height: 280px; }
+  .module-card:hover { transform: none; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .module-card, .role-row, .module-marker { transition: none; }
+}
+
+
+/* Role list: restore a restrained, slow hover response and remove the stray divider below it. */
+.roles-section {
+  padding-bottom: 30px;
+}
+.role-row {
+  position: relative;
+  transition:
+    transform 620ms cubic-bezier(.22,.7,.2,1),
+    background-color 620ms cubic-bezier(.22,.7,.2,1);
+}
+.role-row:hover {
+  transform: translateX(3px);
+  padding: 0;
+  background: rgba(255,255,255,.34);
+}
+.role-icon {
+  transition:
+    transform 620ms cubic-bezier(.22,.7,.2,1),
+    background-color 620ms cubic-bezier(.22,.7,.2,1);
+}
+.role-row:hover .role-icon {
+  transform: scale(1.045);
+}
+.trust-section {
+  border-top: 0;
+  padding-top: 35px;
+}
+@media (max-width:760px) {
+  .roles-section { padding-bottom: 24px; }
+  .role-row:hover { transform: translateX(2px); }
+  .trust-section { padding-top: 26px; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .role-row, .role-icon { transition: none; }
 }

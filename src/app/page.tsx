@@ -1,7 +1,5 @@
 import Link from 'next/link';
 import {
-  ArrowDownRight,
-  ArrowUpRight,
   BarChart3,
   ChefHat,
   Check,
@@ -110,10 +108,10 @@ function DashboardPreview() {
           </div>
           <div className="dashboard-stats">
             <div className="dashboard-stat">
-              <span>NET SALES</span><strong>₹24,850</strong><small><i>↗ 12.8%</i> vs. yesterday</small>
+              <span>NET SALES</span><strong>₹24,850</strong><small><i>↑ 12.8%</i> vs. yesterday</small>
             </div>
             <div className="dashboard-stat">
-              <span>ORDERS</span><strong>86</strong><small><i>↗ 8.2%</i> vs. yesterday</small>
+              <span>ORDERS</span><strong>86</strong><small><i>↑ 8.2%</i> vs. yesterday</small>
             </div>
             <div className="dashboard-stat">
               <span>AVG. ORDER</span><strong>₹289</strong><small>Across all orders</small>
@@ -121,7 +119,7 @@ function DashboardPreview() {
           </div>
           <div className="dashboard-lower">
             <div className="dashboard-panel dashboard-orders">
-              <div className="dashboard-panel-head"><b>Live orders</b><span>View all <ArrowUpRight size={12} /></span></div>
+              <div className="dashboard-panel-head"><b>Live orders</b><span>View all</span></div>
               <div className="dashboard-order-row">
                 <span className="order-number">#1048</span><span><b>Table 04</b><small>2 items · 4 min ago</small></span><em className="status-preparing">Preparing</em>
               </div>
@@ -166,7 +164,7 @@ export default function HomePage() {
       <div className="announcement">
         <span className="announcement-pill"><Sparkles size={11} /> INTRODUCING DINEOS</span>
         <span>One connected system. A smoother service.</span>
-        <Link href="/register">Explore DineOS <ArrowUpRight size={13} /></Link>
+        <Link href="/register">Explore DineOS</Link>
       </div>
 
       <header className="site-header">
@@ -181,7 +179,7 @@ export default function HomePage() {
           </nav>
           <div className="header-actions">
             <Link href="/login" className="header-login">Sign in</Link>
-            <Link href="/register" className="button button-dark button-small">Get started <ArrowUpRight size={14} /></Link>
+            <Link href="/register" className="button button-dark button-small">Get started</Link>
           </div>
           <details className="mobile-menu">
             <summary aria-label="Open navigation"><Menu size={21} /></summary>
@@ -190,7 +188,7 @@ export default function HomePage() {
               <a href="#how-it-works">How it works</a>
               <a href="#for-everyone">Who it’s for</a>
               <Link href="/login">Sign in</Link>
-              <Link href="/register" className="mobile-menu-cta">Create your restaurant account <ArrowUpRight size={14} /></Link>
+              <Link href="/register" className="mobile-menu-cta">Create your restaurant account</Link>
             </div>
           </details>
         </div>
@@ -207,8 +205,8 @@ export default function HomePage() {
                 From the first QR scan to the final receipt, DineOS brings your entire restaurant together — so your team can focus on what matters most.
               </p>
               <div className="hero-actions">
-                <Link href="/register" className="button button-terracotta">Bring your restaurant together <ArrowUpRight size={16} /></Link>
-                <a href="#platform" className="text-link">Discover the platform <ArrowDownRight size={16} /></a>
+                <Link href="/register" className="button button-terracotta">Bring your restaurant together</Link>
+                <a href="#platform" className="text-link">Discover the platform</a>
               </div>
               <div className="hero-proof">
                 <div className="proof-avatars"><span>O</span><span>K</span><span>F</span></div>
@@ -220,12 +218,12 @@ export default function HomePage() {
               <div className="visual-orbit orbit-two" />
               <div className="visual-label label-top"><span /> BUILT FOR THE FLOW OF SERVICE</div>
               <DashboardPreview />
-              <div className="visual-caption"><span>01 / 04</span> YOUR RESTAURANT, AT A GLANCE <ArrowUpRight size={13} /></div>
+              <div className="visual-caption"><span>01 / 04</span> YOUR RESTAURANT, AT A GLANCE</div>
             </div>
           </div>
           <div className="hero-bottom">
             <span>LESS CHAOS ON THE FLOOR.</span><span className="hero-bottom-mark">✳</span><span>MORE ROOM FOR HOSPITALITY.</span>
-            <span className="hero-bottom-scroll">SCROLL TO EXPLORE <ArrowDownRight size={13} /></span>
+            <span className="hero-bottom-scroll">SCROLL TO EXPLORE</span>
           </div>
         </section>
 
@@ -236,7 +234,7 @@ export default function HomePage() {
             <div className="manifesto-copy">
               <p>Running a restaurant means a hundred little things need to happen at exactly the right time. Orders, tables, kitchen tickets, payments and people.</p>
               <p>DineOS gives them one shared rhythm — replacing scattered tools and missed handoffs with a connected flow from front of house to back.</p>
-              <a href="#how-it-works" className="underlined-link">See the flow <ArrowUpRight size={14} /></a>
+              <a href="#how-it-works" className="underlined-link">See the flow</a>
             </div>
           </div>
           <div className="manifesto-rule"><span>ONE PLATFORM</span><i /><span>EVERY PART OF SERVICE</span><i /><span>IN REAL TIME</span></div>
@@ -259,7 +257,7 @@ export default function HomePage() {
                   <h3>{module.title}</h3>
                   <p>{module.description}</p>
                   <div className="module-tags">{module.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
-                  <div className="module-card-bottom"><span>{module.tagline}</span><ArrowUpRight size={16} /></div>
+                  <div className="module-card-bottom"><span>{module.tagline}</span><span className="module-marker" aria-hidden="true" /></div>
                 </article>
               );
             })}
@@ -271,7 +269,7 @@ export default function HomePage() {
             <div className="section-kicker section-kicker-light"><span>03</span> FROM SCAN TO SETTLEMENT</div>
             <h2>One table.<br /><em>One seamless flow.</em></h2>
             <p>Each step moves naturally into the next. No duplicate entry, no guesswork, no lost handoffs.</p>
-            <Link href="/register" className="button button-cream">See what DineOS can do <ArrowUpRight size={15} /></Link>
+            <Link href="/register" className="button button-cream">See what DineOS can do</Link>
           </div>
           <div className="flow-steps">
             {workflow.map((item, index) => {
@@ -292,10 +290,10 @@ export default function HomePage() {
           <div className="section-kicker"><span>04</span> MADE FOR THE WHOLE TEAM</div>
           <div className="roles-heading"><h2>Different roles.<br /><em>Same wavelength.</em></h2><p>Everyone gets the right view, the right tools and the updates they need — without stepping on each other’s toes.</p></div>
           <div className="roles-list">
-            <div className="role-row"><span className="role-index">01</span><div className="role-icon"><LayoutDashboard size={20} /></div><div className="role-name"><h3>Owners & managers</h3><p>See the bigger picture. Stay on top of the details.</p></div><div className="role-features">Revenue · Menu · Inventory · Reports</div><ArrowUpRight className="role-arrow" size={17} /></div>
-            <div className="role-row"><span className="role-index">02</span><div className="role-icon"><ChefHat size={20} /></div><div className="role-name"><h3>Kitchen team</h3><p>Clear tickets. Better timing. A calmer pass.</p></div><div className="role-features">Live orders · Prep timers · Status updates</div><ArrowUpRight className="role-arrow" size={17} /></div>
-            <div className="role-row"><span className="role-index">03</span><div className="role-icon"><Users size={20} /></div><div className="role-name"><h3>Floor & service staff</h3><p>Know which table needs you, right when it does.</p></div><div className="role-features">Table grid · Guest calls · Bill requests</div><ArrowUpRight className="role-arrow" size={17} /></div>
-            <div className="role-row"><span className="role-index">04</span><div className="role-icon"><QrCode size={20} /></div><div className="role-name"><h3>Guests</h3><p>More time enjoying the meal. Less time waiting.</p></div><div className="role-features">QR menu · Easy checkout · Digital receipts</div><ArrowUpRight className="role-arrow" size={17} /></div>
+            <div className="role-row"><span className="role-index">01</span><div className="role-icon"><LayoutDashboard size={20} /></div><div className="role-name"><h3>Owners & managers</h3><p>See the bigger picture. Stay on top of the details.</p></div><div className="role-features">Revenue · Menu · Inventory · Reports</div></div>
+            <div className="role-row"><span className="role-index">02</span><div className="role-icon"><ChefHat size={20} /></div><div className="role-name"><h3>Kitchen team</h3><p>Clear tickets. Better timing. A calmer pass.</p></div><div className="role-features">Live orders · Prep timers · Status updates</div></div>
+            <div className="role-row"><span className="role-index">03</span><div className="role-icon"><Users size={20} /></div><div className="role-name"><h3>Floor & service staff</h3><p>Know which table needs you, right when it does.</p></div><div className="role-features">Table grid · Guest calls · Bill requests</div></div>
+            <div className="role-row"><span className="role-index">04</span><div className="role-icon"><QrCode size={20} /></div><div className="role-name"><h3>Guests</h3><p>More time enjoying the meal. Less time waiting.</p></div><div className="role-features">QR menu · Easy checkout · Digital receipts</div></div>
           </div>
         </section>
 
@@ -319,7 +317,7 @@ export default function HomePage() {
             <div className="closing-kicker"><span /> YOUR NEXT SERVICE, IN SYNC</div>
             <h2>Make room for<br /><em>the good stuff.</em></h2>
             <p>Less time coordinating the moving parts. More time creating moments people come back for.</p>
-            <Link href="/register" className="button button-cream button-large">Start with DineOS <ArrowUpRight size={16} /></Link>
+            <Link href="/register" className="button button-cream button-large">Start with DineOS</Link>
             <span className="closing-note">A smarter way to run your restaurant starts here.</span>
           </div>
           <div className="closing-stamp"><DineOSLogo variant="full" height={38} /></div>
@@ -333,7 +331,7 @@ export default function HomePage() {
           <div className="footer-column"><span>YOUR SPACE</span><Link href="/login">Sign in</Link><Link href="/register">Register restaurant</Link></div>
           <div className="footer-note"><span>BUILT AROUND HOSPITALITY.</span><p>Good service is a team effort.<br />Your tools should be, too.</p></div>
         </div>
-        <div className="footer-bottom"><span>© {new Date().getFullYear()} DineOS. All rights reserved.</span><span>MADE FOR THE FLOW OF SERVICE <span className="footer-star">✳</span></span><Link href="/login">Team access <ArrowUpRight size={12} /></Link></div>
+        <div className="footer-bottom"><span>© {new Date().getFullYear()} DineOS. All rights reserved.</span><span>MADE FOR THE FLOW OF SERVICE <span className="footer-star">✳</span></span><Link href="/login">Team access</Link></div>
       </footer>
     </div>
   );
