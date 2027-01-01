@@ -119,6 +119,7 @@ Successful responses usually use HTTP 200, with 201 for creation where shown. Er
 | `GET /api/tables` | List restaurant tables | — | tables, restaurantSlug | Staff: OWNER, MANAGER, WAITER |
 | `POST /api/tables` | Create table | createTable | {table} (201) | Staff: OWNER, MANAGER · TABLES_MANAGE |
 | `PATCH /api/tables/[tableId]` | Update table | updateTable | {table} | Staff: OWNER, MANAGER · TABLES_MANAGE |
+| `POST /api/tables/[tableId]/availability` | Mark table out of service with a required reason, or return it to service | {status, reason?} | {table} | Staff: OWNER, MANAGER, WAITER · TABLES_MANAGE |
 | `POST /api/tables/[tableId]/regenerate-qr` | Regenerate table QR | tableId | {table} | Staff: OWNER, MANAGER · QR_MANAGE |
 | `POST /api/tables/[tableId]/revoke-qr` | Revoke table QR | tableId | {table} | Staff: OWNER, MANAGER · QR_MANAGE |
 | `GET /api/tables/[tableId]/qr` | Download table QR | format=svg or png (default png) | SVG or PNG file | Staff: OWNER, MANAGER · QR_MANAGE |
