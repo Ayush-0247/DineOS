@@ -13,7 +13,7 @@ export const [, , manager, waiter, kitchen, customer, suspended] = staff;
 
 export async function setupHandovers(db: Db) {
   await setupSchema(db);
-  for (const file of ['00010_staff_shift_scheduling', '00034_staff_handover_notes']) {
+  for (const file of ['00010_staff_shift_scheduling', '00044_staff_handover_notes']) {
     await db.exec(readFileSync(`supabase/migrations/${file}.sql`, 'utf8'));
   }
   for (const r of [buildRestaurant({ timezone: 'America/New_York' }), buildRestaurant({}, 2)]) {
